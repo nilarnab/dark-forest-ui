@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
 import { playUiClick } from '../audio/sfx'
-import { cacheCareerGuestUserId, cachedCareerGuestUserId, cachedUsername } from '../session'
+import { cacheAuthToken, cacheCareerGuestUserId, cachedCareerGuestUserId, cachedUsername } from '../session'
 
 type InviteMode = 'choice' | 'creating'
 
@@ -37,7 +37,7 @@ export function LevelOneInvitePage() {
           : { guest_user_id: cachedGuestId, reset }),
         signal: controller.signal,
       })
-      let body = await response.json() as { ok?: boolean; error?: string; user_id?: string; universe_id?: string }
+      let body = await response.json() as { ok?: boolean; error?: string; user_id?: string; universe_id?: string; auth_token?: string }
       // A stale local login must never block somebody from trying the game.
       // Retry once through the existing anonymous Level 1 path.
       if (accountUsername && (!response.ok || !body.ok) && !controller.signal.aborted) {
@@ -47,10 +47,11 @@ export function LevelOneInvitePage() {
           body: JSON.stringify({ guest_user_id: cachedGuestId, reset }),
           signal: controller.signal,
         })
-        body = await response.json() as { ok?: boolean; error?: string; user_id?: string; universe_id?: string }
+        body = await response.json() as { ok?: boolean; error?: string; user_id?: string; universe_id?: string; auth_token?: string }
       }
-      if (!response.ok || !body.ok || !body.user_id || !body.universe_id) throw new Error(body.error ?? 'Could not prepare Level 1.')
+      if (!response.ok || !body.ok || !body.user_id || !body.universe_id || !body.auth_token) throw new Error(body.error ?? 'Could not prepare Level 1.')
       if (!accountUsername || body.user_id !== accountUsername) cacheCareerGuestUserId(body.user_id)
+      cacheAuthToken(body.auth_token)
       if (alive.current) {
         setRequestPending(false)
         setStatus('FIRST CONTACT READY…')

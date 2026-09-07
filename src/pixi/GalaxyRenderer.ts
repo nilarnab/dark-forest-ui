@@ -453,6 +453,12 @@ export class GalaxyRenderer {
     this.pendingPredictedHits.delete(projectileId)
   }
 
+  triggerStarDeathBlast(id: string) {
+    if (this.starDeathStartedAt.has(id)) return
+    const position = this.objectTargets.get(id) ?? objectPosition(this.predictionObjects[id] ?? {})
+    if (position) this.triggerStarDeathEffect(id, position)
+  }
+
   resolveHitVerification(projectileId: string, status: 'confirmed' | 'rejected' | 'pending') {
     const pending = this.pendingPredictedHits.get(projectileId)
     if (!pending) return
@@ -525,13 +531,8 @@ export class GalaxyRenderer {
 
   private trackStarLife(id: string, object: UniverseObject) {
     const life = object.life
-    const previousLife = this.knownLife.get(id)
-    // A star's collapse is a visible astronomical event, not hidden tactical
-    // information. It must play even if it died before entering radar range.
-    if (isStarObject(object) && typeof life === 'number' && life <= 0 && previousLife !== 0) {
-      const position = objectPosition(object) ?? this.objectTargets.get(id)
-      if (position) this.triggerStarDeathEffect(id, position)
-    }
+    // `life: 0` starts the smooth red/swollen death state. The shockwave is
+    // started separately by STAR_DIED.blast_at, one simulation second later.
     if (typeof life === 'number') this.knownLife.set(id, life)
   }
 

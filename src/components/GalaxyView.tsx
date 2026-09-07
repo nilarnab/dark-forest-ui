@@ -53,6 +53,9 @@ export function GalaxyView({ musicControl }: { musicControl?: ReactNode }) {
   const messageTimers = useRef(new Map<number, number>())
   const narrativeTimers = useRef(new Set<number>())
   const levelTwoClusterAttackNotified = useRef<string | null>(null)
+  const starBlastTimers = useRef(new Map<string, number>())
+  const starBlastRequests = useRef(new Set<string>())
+  const seenStarBlastEvents = useRef(new Set<string>())
   const rightTabRef = useRef<'command' | 'messages'>('command')
   const tutorialRequestInFlight = useRef(false)
   const tutorialIntermissionTimer = useRef<number | null>(null)
@@ -418,6 +421,72 @@ export function GalaxyView({ musicControl }: { musicControl?: ReactNode }) {
       }
     }
   }, [universe?.events, universe?.career_state, levelTwoCareer, universeId])
+  useEffect(() => {
+    const events = universe?.events ?? {}
+    const apiUrl = import.meta.env.VITE_SIMULATION_API_URL ?? 'http://localhost:5000'
+
+    const requestBlast = async (eventId: string, starId: string, blastAt: number) => {
+      starBlastTimers.current.delete(eventId)
+      const currentUniverse = latestScene.current.universe
+      if (currentUniverse?.active !== true) {
+        starBlastRequests.current.delete(eventId)
+        return
+      }
+      const remaining = blastAt - estimatedUniverseTime(currentUniverse, 0)
+      if (remaining > .02) {
+        const timer = window.setTimeout(() => void requestBlast(eventId, starId, blastAt), Math.max(25, remaining * 1000))
+        starBlastTimers.current.set(eventId, timer)
+        return
+      }
+
+      // Every observer can reach this point. Flask's transaction guarantees
+      // that only the first request applies blast damage.
+      renderer.current?.triggerStarDeathBlast(starId)
+      starBlastRequests.current.add(eventId)
+      try {
+        const response = await fetch(`${apiUrl}/universes/${encodeURIComponent(universeId)}/stars/${encodeURIComponent(starId)}/blast`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({}),
+        })
+        const body = await response.json().catch(() => null) as { status?: string; blast_at?: number; current_time?: number } | null
+        if (body?.status === 'not_due') {
+          const retrySeconds = typeof body.blast_at === 'number' && typeof body.current_time === 'number'
+            ? Math.max(.05, body.blast_at - body.current_time)
+            : .25
+          const timer = window.setTimeout(() => void requestBlast(eventId, starId, blastAt), retrySeconds * 1000)
+          starBlastTimers.current.set(eventId, timer)
+        } else if (!response.ok) {
+          const timer = window.setTimeout(() => void requestBlast(eventId, starId, blastAt), 1000)
+          starBlastTimers.current.set(eventId, timer)
+        }
+      } catch {
+        const timer = window.setTimeout(() => void requestBlast(eventId, starId, blastAt), 1000)
+        starBlastTimers.current.set(eventId, timer)
+      }
+    }
+
+    for (const [eventId, event] of Object.entries(events)) {
+      if (event?.type === 'STAR_DEATH_BLAST' && !seenStarBlastEvents.current.has(eventId)) {
+        seenStarBlastEvents.current.add(eventId)
+        if (event.source_id) renderer.current?.triggerStarDeathBlast(event.source_id)
+      }
+      if (
+        event?.type !== 'STAR_DIED' || event.resolved === true || !event.star_id ||
+        typeof event.blast_at !== 'number' || starBlastTimers.current.has(eventId) || starBlastRequests.current.has(eventId)
+      ) continue
+      if (universe?.active !== true) continue
+      const remaining = Math.max(0, event.blast_at - estimatedUniverseTime(universe, 0))
+      const timer = window.setTimeout(() => void requestBlast(eventId, event.star_id!, event.blast_at!), remaining * 1000)
+      starBlastTimers.current.set(eventId, timer)
+    }
+  }, [universe?.events, universe?.active, universe?.time, universe?.time_updated_at_ms, universeId])
+  useEffect(() => () => {
+    starBlastTimers.current.forEach((timer) => window.clearTimeout(timer))
+    starBlastTimers.current.clear()
+    starBlastRequests.current.clear()
+    seenStarBlastEvents.current.clear()
+  }, [universeId])
   useEffect(() => {
     if (!won || !isLoggedInCareerOwner || careerCompletionRequested.current) return
     careerCompletionRequested.current = true

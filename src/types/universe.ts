@@ -46,6 +46,8 @@ export interface UniverseObject {
   delete_at?: number
   death_blast_radius?: number
   death_blast_damage?: number
+  death_blast_at?: number
+  death_blast_resolved?: boolean
   show_blast_radius?: boolean
 }
 
@@ -103,4 +105,12 @@ export interface UniverseEvent {
   hit_time?: number
   location?: { x?: number; y?: number }
   source_objectid?: string
+  source_id?: string
+  star_id?: string
+  occurred_at?: number
+  blast_at?: number
+  resolved?: boolean
+  resolved_at?: number
+  affected?: string[]
+  triggered_star_ids?: string[]
 }
