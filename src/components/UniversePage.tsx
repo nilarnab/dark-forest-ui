@@ -2,7 +2,7 @@ import { useEffect, useState } from 'react'
 import { get, ref } from 'firebase/database'
 import { playUiClick } from '../audio/sfx'
 import { firebaseDatabase } from '../firebase/listener'
-import { cachedUsername } from '../session'
+import { cachedAuthToken, cachedUsername } from '../session'
 import { enterUniverse } from '../universeAccess'
 
 type LookupState = 'idle' | 'checking' | 'available' | 'missing' | 'error'
@@ -26,11 +26,23 @@ function universeList(value: unknown): string[] {
     .map(([id]) => id)
 }
 
+function careerUniverseFromMemberships(value: unknown): string | null {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return null
+  const career = Object.entries(value as Record<string, unknown>).find(([, membership]) =>
+    typeof membership === 'object' && membership !== null && (membership as Record<string, unknown>).universe_type === 'CAREER',
+  )
+  return career?.[0] ?? null
+}
+
 export function UniversePage({ embedded = false, onBack, onCreateNew }: { embedded?: boolean; onBack?: () => void; onCreateNew?: () => void }) {
   const username = cachedUsername()
   const [universeId, setUniverseId] = useState('')
   const [lookup, setLookup] = useState<LookupState>('idle')
   const [universes, setUniverses] = useState<string[]>([])
+  const [careerUniverseId, setCareerUniverseId] = useState<string | null>(null)
+  const [careerLevel, setCareerLevel] = useState<number | null>(null)
+  const [careerLevelComplete, setCareerLevelComplete] = useState(false)
+  const [levelTwoStatus, setLevelTwoStatus] = useState<string | null>(null)
 
   useEffect(() => {
     if (!username) {
@@ -50,14 +62,36 @@ export function UniversePage({ embedded = false, onBack, onCreateNew }: { embedd
       running = true
       try {
         const database = firebaseDatabase()
-        const [savedSnapshot, universeSnapshot] = await Promise.all([
+        const [membershipsResult, careerPointerResult, universeResult] = await Promise.allSettled([
+          // Read the narrow paths used by this screen. Some Firebase rules
+          // permit a member to read its membership child but not the complete
+          // user record (which contains the password hash).
           get(ref(database, `users/${username}/universe_memberships`)),
+          get(ref(database, `users/${username}/career_universe`)),
           typedUniverseId ? get(ref(database, `universes/${typedUniverseId}`)) : Promise.resolve(null),
         ])
         if (!live) return
-        setUniverses([...new Set([DEFAULT_ARCADE_UNIVERSE_ID, ...universeList(savedSnapshot.val())])])
-        setLookup(typedUniverseId ? (universeSnapshot?.exists() ? 'available' : 'missing') : 'idle')
-      } catch {
+        if (membershipsResult.status !== 'fulfilled') throw membershipsResult.reason
+        const memberships = membershipsResult.value.val()
+        // Older Firebase rules can allow universe_memberships while denying
+        // the newer career_universe pointer. The picker must still work.
+        const careerPointer = careerPointerResult.status === 'fulfilled' ? careerPointerResult.value.val() : null
+        if (careerPointerResult.status === 'rejected') console.warn('[Firebase] Could not read career pointer; falling back to memberships.', careerPointerResult.reason)
+        const careerId = typeof careerPointer === 'string'
+          ? careerPointer
+          : careerUniverseFromMemberships(memberships)
+        const [careerStateResult, careerLevelResult] = careerId
+          ? await Promise.allSettled([get(ref(database, `universes/${careerId}/career_state`)), get(ref(database, `universes/${careerId}/career_level`))])
+          : [null, null]
+        const careerState = careerStateResult?.status === 'fulfilled' ? careerStateResult.value.val() : null
+        setCareerUniverseId(careerId)
+        setCareerLevel(careerLevelResult?.status === 'fulfilled' ? Number(careerLevelResult.value.val()) || null : null)
+        setCareerLevelComplete(Boolean(careerState && typeof careerState === 'object' && (careerState as Record<string, unknown>).level_completed === true))
+        setUniverses([...new Set([DEFAULT_ARCADE_UNIVERSE_ID, ...universeList(memberships).filter((id) => id !== careerId)])])
+        if (universeResult.status === 'rejected') throw universeResult.reason
+        setLookup(typedUniverseId ? (universeResult.value?.exists() ? 'available' : 'missing') : 'idle')
+      } catch (error) {
+        console.error('[Firebase] Could not load universe hub data:', error)
         if (live) setLookup('error')
       } finally {
         running = false
@@ -80,8 +114,27 @@ export function UniversePage({ embedded = false, onBack, onCreateNew }: { embedd
     }
   }
 
+  async function enterLevelTwo() {
+    const token = cachedAuthToken()
+    if (!token) { setLevelTwoStatus('PLEASE LOG IN AGAIN TO AUTHORIZE LEVEL 2.'); return }
+    setLevelTwoStatus('OPENING LEVEL 2…')
+    try {
+      const apiUrl = import.meta.env.VITE_SIMULATION_API_URL ?? 'http://localhost:5000'
+      const response = await fetch(`${apiUrl}/auth/career/invite/level2`, {
+        method: 'POST', headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' }, body: JSON.stringify({ reset: true }),
+      })
+      const body = await response.json() as { ok?: boolean; universe_id?: string; error?: string }
+      if (!response.ok || !body.ok || !body.universe_id) throw new Error(body.error ?? 'Could not open Level 2.')
+      await enter(body.universe_id)
+    } catch (error) {
+      setLevelTwoStatus(error instanceof Error ? error.message : 'Could not open Level 2.')
+    }
+  }
+
   if (!username) return null
-  const content = (
+  const completedCareerLevel = careerLevel === null ? 0 : Math.max(0, careerLevel - (careerLevelComplete ? 0 : 1))
+  const nextCareerLevel = completedCareerLevel + 1
+  const universeContent = (
     <section className="intro-panel universe-panel" aria-labelledby="universe-title">
         {onBack && <button className="intro-back" type="button" onClick={() => { playUiClick(); onBack() }}>← BACK</button>}
         <span className="intro-kicker">ARCADE 1 V 1 · {username.toUpperCase()}</span>
@@ -108,5 +161,17 @@ export function UniversePage({ embedded = false, onBack, onCreateNew }: { embedd
         </button>
     </section>
   )
+  const careerContent = <section className="intro-panel career-panel" aria-label="Career progress">
+    <span className="intro-kicker">DARK FOREST · CAREER</span>
+    <h1>CAREER</h1>
+    {Array.from({ length: completedCareerLevel }, (_, index) => (
+      <div key={index + 1} className="career-level complete"><span>LEVEL {index + 1}</span><strong>COMPLETE</strong></div>
+    ))}
+    {nextCareerLevel === 1 && <button className="intro-mode career-next glowing" type="button" onClick={() => { playUiClick(); goTo(careerUniverseId ? '/invite/level1?reset=1' : '/invite/level1') }}>LEVEL 1 · READY · JOIN</button>}
+    {nextCareerLevel === 2 && <button className="intro-mode career-next glowing" type="button" onClick={() => void enterLevelTwo()}>LEVEL 2 · READY · JOIN</button>}
+    {nextCareerLevel > 2 && <button className="intro-mode career-next" type="button" disabled>LEVEL {nextCareerLevel} · COMING SOON</button>}
+    <small>{levelTwoStatus ?? (nextCareerLevel > 2 ? 'More career signals are being prepared.' : `Level ${nextCareerLevel} is your next career signal.`)}</small>
+  </section>
+  const content = <div className="universe-hub">{universeContent}{careerContent}</div>
   return embedded ? content : <main className="intro-page">{content}</main>
 }

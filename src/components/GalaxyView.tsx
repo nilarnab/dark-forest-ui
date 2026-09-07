@@ -7,12 +7,13 @@ import { selectObject } from '../store/universeSlice'
 import { currentUniverseId } from '../firebase/listener'
 import type { UniverseObject } from '../types/universe'
 import { playGunFire, playUiClick } from '../audio/sfx'
-import { cachedPlayerId } from '../session'
+import { cachedAuthToken, cachedPlayerId, cachedUsername } from '../session'
 
 type TransientMessage = {
   id: number
   text: string
-  tone: 'correction' | 'verification'
+  tone: 'info' | 'correction' | 'verification'
+  receivedAt: string
 }
 
 export function GalaxyView({ musicControl }: { musicControl?: ReactNode }) {
@@ -38,6 +39,9 @@ export function GalaxyView({ musicControl }: { musicControl?: ReactNode }) {
   const [localGunCooldowns, setLocalGunCooldowns] = useState<Record<string, number>>({})
   const localGunCooldownsRef = useRef<Record<string, number>>({})
   const [transientMessages, setTransientMessages] = useState<TransientMessage[]>([])
+  const [messageHistory, setMessageHistory] = useState<TransientMessage[]>([])
+  const [rightTab, setRightTab] = useState<'command' | 'messages'>('command')
+  const [hasUnreadMessages, setHasUnreadMessages] = useState(false)
   const [clockPulse, setClockPulse] = useState(0)
   const [tutorialSaving, setTutorialSaving] = useState(false)
   const [tutorialRevealed, setTutorialRevealed] = useState(true)
@@ -47,11 +51,18 @@ export function GalaxyView({ musicControl }: { musicControl?: ReactNode }) {
   const seenHitEvents = useRef(new Set<string>())
   const nextMessageId = useRef(0)
   const messageTimers = useRef(new Map<number, number>())
+  const narrativeTimers = useRef(new Set<number>())
+  const levelTwoClusterAttackNotified = useRef<string | null>(null)
+  const rightTabRef = useRef<'command' | 'messages'>('command')
   const tutorialRequestInFlight = useRef(false)
   const tutorialIntermissionTimer = useRef<number | null>(null)
   const enemyContactRequested = useRef<string | null>(null)
   const combatStarRequested = useRef(false)
   const combatStartTimer = useRef<number | null>(null)
+  const tutorialWaitNoticeAt = useRef(0)
+  const careerCompletionRequested = useRef(false)
+  const [careerCompletionState, setCareerCompletionState] = useState<'idle' | 'saving' | 'saved' | 'failed'>('idle')
+  const [careerRetrying, setCareerRetrying] = useState(false)
   const contactProgressFill = useRef<HTMLElement>(null)
   const objects = universe?.objects ?? {}
   const selectedObject = selectedObjectId ? objects[selectedObjectId] : undefined
@@ -59,6 +70,12 @@ export function GalaxyView({ musicControl }: { musicControl?: ReactNode }) {
   const universeId = currentUniverseId()
   const currentUsername = cachedPlayerId()
   const levelOneCareer = universe?.career === true && universe.career_level === 1
+  const levelTwoCareer = universe?.career === true && universe.career_level === 2
+  const openingBriefing = universe?.career === true && universe.career_state?.opening_briefing?.completed !== true
+    ? universe.career_state?.opening_briefing
+    : null
+  const openingBriefingMessages = openingBriefing?.messages ?? []
+  const openingBriefingStep = Math.max(0, Math.min(Math.max(0, openingBriefingMessages.length - 1), openingBriefing?.step ?? 0))
   const regularMatch = Boolean(universe && universe.career !== true && typeof universe.creator_id === 'string')
   const isMatchCreator = regularMatch && universe?.creator_id === currentUsername
   const matchPaused = regularMatch && universe?.active !== true
@@ -75,7 +92,7 @@ export function GalaxyView({ musicControl }: { musicControl?: ReactNode }) {
   const initialTutorialActive = tutorialStep !== null && tutorialStep < 6 && !tutorialIntermission
   const enemyContactTutorialActive = enemyContactStep !== null && enemyContactStep < 2
   const combatTutorialActive = combatTutorialStep !== null && combatTutorialStep < 7 && combatTutorialStep !== 4
-  const tutorialActive = initialTutorialActive || enemyContactTutorialActive || combatTutorialActive
+  const tutorialActive = Boolean(openingBriefing) || initialTutorialActive || enemyContactTutorialActive || combatTutorialActive
   const playerCardRef = useRef<HTMLDivElement>(null)
   const agentCardRef = useRef<HTMLDivElement>(null)
   const actionPanelRef = useRef<HTMLDivElement>(null)
@@ -125,8 +142,14 @@ export function GalaxyView({ musicControl }: { musicControl?: ReactNode }) {
   const participants = [...new Set([...(Object.keys(universe?.participants ?? {})), ...players])]
   const participantStates = new Map(participants.map((player) => [player, defeatState(player, objects)]))
   const localDefeat = currentUsername ? participantStates.get(currentUsername) : undefined
+  const careerHintEvents = Object.values(universe?.events ?? {}).filter((event) => event?.type === 'CLUSTER_BLAST')
+  const clusterBlastLossHint = levelTwoCareer && careerHintEvents.length === 1 && careerHintEvents[0]?.type === 'CLUSTER_BLAST'
+    ? 'THAT EXPLAINS WHY THE ENEMY WAS SHOOTING A STAR IN THE CLUSTER. REMEMBER: YOU ONLY NEEDED TO DESTROY THE ENEMY SHIP OR ITS HOME STAR. USE THE OPENING INTEL — WHERE COULD THE ENEMY HOME STAR AND SHIP BE POSITIONED SO BOTH REMAIN OUTSIDE THE CLUSTER BLAST?'
+    : null
+  const localDefeatReason = [localDefeat?.reasons.join(' · '), localDefeat?.defeated ? clusterBlastLossHint : null].filter(Boolean).join(' · ')
   const opponents = currentUsername ? participants.filter((player) => player !== currentUsername) : []
   const won = Boolean(currentUsername && !localDefeat?.defeated && opponents.length && opponents.every((player) => participantStates.get(player)?.defeated))
+  const isLoggedInCareerOwner = Boolean(universe?.career === true && currentUsername && cachedUsername() === currentUsername)
   const interaction = useRef({ objects, selectedObjectId, selectedObject, controlsSelectedObject, maneuverBlocked, currentTime, aimingGunId, orbitTransferMode, combatTutorialStep, assignedShipId, enemyStarId: universe?.career_state?.enemy_contact_star_id })
   interaction.current = { objects, selectedObjectId, selectedObject, controlsSelectedObject, maneuverBlocked, currentTime, aimingGunId, orbitTransferMode, combatTutorialStep, assignedShipId, enemyStarId: universe?.career_state?.enemy_contact_star_id }
 
@@ -156,9 +179,17 @@ export function GalaxyView({ musicControl }: { musicControl?: ReactNode }) {
           }
           return
         }
+        if (current.combatTutorialStep === 4) {
+          notifyTutorialTransferWait()
+          return
+        }
         if (current.controlsSelectedObject && current.aimingGunId && current.selectedObjectId && current.selectedObject && clicked) {
           const source = positionOf(current.selectedObject)
-          const target = positionOf(clicked)
+          // Both ends of an aimed shot need to use the same predicted frame.
+          // `clicked.location` is only the last Firebase snapshot; using it
+          // while the source used the live renderer position skewed the angle
+          // for moving targets and made a ship appear to fire elsewhere.
+          const target = renderer.current?.getObjectPosition(id) ?? positionOf(clicked)
           if (source && target) void fireShotRef.current?.(current.selectedObjectId, current.aimingGunId, source, target)
           return
         }
@@ -184,6 +215,10 @@ export function GalaxyView({ musicControl }: { musicControl?: ReactNode }) {
       (point) => {
         playUiClick()
         const current = interaction.current
+        if (current.combatTutorialStep === 4) {
+          notifyTutorialTransferWait()
+          return
+        }
         if (current.combatTutorialStep !== null && current.combatTutorialStep < 5) return
         if (current.controlsSelectedObject && current.aimingGunId && current.selectedObjectId && current.selectedObject) {
           const source = positionOf(current.selectedObject)
@@ -218,6 +253,8 @@ export function GalaxyView({ musicControl }: { musicControl?: ReactNode }) {
       rendererReady.current = false
       messageTimers.current.forEach((timer) => window.clearTimeout(timer))
       messageTimers.current.clear()
+      narrativeTimers.current.forEach((timer) => window.clearTimeout(timer))
+      narrativeTimers.current.clear()
       galaxy.destroy()
     }
   }, [dispatch])
@@ -332,9 +369,9 @@ export function GalaxyView({ musicControl }: { musicControl?: ReactNode }) {
   }, [tutorialIntermission, tutorialIntermissionStartedAt, tutorialStep])
 
   useEffect(() => {
-    if (!tutorialActive || universe?.active !== true) return
+    if (!(initialTutorialActive || enemyContactTutorialActive || combatTutorialActive) || universe?.active !== true) return
     void runTutorialAction('ensure_paused')
-  }, [tutorialActive, universe?.active])
+  }, [initialTutorialActive, enemyContactTutorialActive, combatTutorialActive, universe?.active])
   useEffect(() => {
     if (!tutorialActive) return
     renderer.current?.restoreTutorialCamera()
@@ -359,8 +396,46 @@ export function GalaxyView({ musicControl }: { musicControl?: ReactNode }) {
     for (const [, event] of newHits) {
       if (event.projectile_id) renderer.current?.confirmProjectileHit(event.projectile_id)
       if (event.target_id) renderer.current?.flashHit(event.target_id, 0xff5d5d)
+      const careerState = universe?.career_state
+      if (
+        levelTwoCareer
+        && levelTwoClusterAttackNotified.current !== universeId
+        && event.source_objectid === careerState?.level_two_enemy_home_star_id
+        && event.target_id === careerState?.level_two_cluster_target_id
+      ) {
+        levelTwoClusterAttackNotified.current = universeId
+        addTransientMessage('SOMEONE IS SHOOTING AT A STAR ON THE RIGHT SIDE OF THE UNIVERSE. BUT WHY?', 'info')
+        const secondTimer = window.setTimeout(() => {
+          narrativeTimers.current.delete(secondTimer)
+          addTransientMessage('MAYBE THE ENEMY IS THERE. IS IT WORTH CHECKING?', 'info')
+          const finalTimer = window.setTimeout(() => {
+            narrativeTimers.current.delete(finalTimer)
+            addTransientMessage("WHY WOULD SOMEONE GIVE AWAY THEIR LOCATION LIKE THIS? SOMETHING ISN'T ADDING UP.", 'info')
+          }, 4000)
+          narrativeTimers.current.add(finalTimer)
+        }, 4000)
+        narrativeTimers.current.add(secondTimer)
+      }
     }
-  }, [universe?.events])
+  }, [universe?.events, universe?.career_state, levelTwoCareer, universeId])
+  useEffect(() => {
+    if (!won || !isLoggedInCareerOwner || careerCompletionRequested.current) return
+    careerCompletionRequested.current = true
+    setCareerCompletionState('saving')
+    const apiUrl = import.meta.env.VITE_SIMULATION_API_URL ?? 'http://localhost:5000'
+    void fetch(`${apiUrl}/universes/${encodeURIComponent(universeId)}/career/complete`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${cachedAuthToken() ?? ''}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify({}),
+    }).then(async (response) => {
+      const body = await response.json().catch(() => null) as { ok?: boolean } | null
+      if (!response.ok || !body?.ok) throw new Error('Could not record career completion.')
+      setCareerCompletionState('saved')
+    }).catch(() => {
+      careerCompletionRequested.current = false
+      setCareerCompletionState('failed')
+    })
+  }, [isLoggedInCareerOwner, universeId, won, currentUsername])
   useEffect(() => {
     const enabled = orbitTransferMode && !maneuverBlocked && selectedObject?.type === 'ARTIFICIAL' && transferTarget?.type === 'NATURAL'
     renderer.current?.setTransferPreview(
@@ -373,6 +448,33 @@ export function GalaxyView({ musicControl }: { musicControl?: ReactNode }) {
     const range = typeof activeGun?.range === 'number' ? activeGun.range : Number(import.meta.env.VITE_PROJECTILE_RANGE ?? 400)
     renderer.current?.setAimPreview(aimingGunId && selectedObjectId ? selectedObjectId : null, Number.isFinite(range) && range > 0 ? range : 400)
   }, [activeGun?.range, aimingGunId, selectedObjectId])
+
+  async function retryCareerLevel() {
+    if (levelOneCareer) {
+      window.location.assign('/invite/level1?reset=1')
+      return
+    }
+    const token = cachedAuthToken()
+    if (!token) {
+      window.location.assign('/?stage=intro-universe')
+      return
+    }
+    setCareerRetrying(true)
+    try {
+      const apiUrl = import.meta.env.VITE_SIMULATION_API_URL ?? 'http://localhost:5000'
+      const response = await fetch(`${apiUrl}/auth/career/invite/level2`, {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ reset: true }),
+      })
+      const body = await response.json() as { ok?: boolean; universe_id?: string }
+      if (!response.ok || !body.ok || !body.universe_id) throw new Error('Could not reset Level 2.')
+      window.location.assign(`/game?universe=${encodeURIComponent(body.universe_id)}`)
+    } catch {
+      setCareerRetrying(false)
+      addTransientMessage('COULD NOT RESET CAREER LEVEL. PLEASE RETRY.', 'correction')
+    }
+  }
 
   async function sendTransfer() {
     if (!selectedObjectId || !transferTargetId || maneuverBlocked) return
@@ -390,7 +492,10 @@ export function GalaxyView({ musicControl }: { musicControl?: ReactNode }) {
       setTransferStatus(`Maneuver scheduled · arrival t=${body.t2?.toFixed(1) ?? '?'}`)
       setTransferTargetId(null)
       setOrbitTransferMode(false)
-      if (combatTutorialStep === 3) void runTutorialAction('combat_transfer_sent')
+      if (combatTutorialStep === 3) {
+        addTransientMessage('TUTORIAL ACCELERATION · WE’RE SPEEDING THIS UP 3× FOR THE TUTORIAL ONLY.', 'info')
+        void runTutorialAction('combat_transfer_sent')
+      }
       setAimingGunId(guns[0]?.[0] ?? null)
     } catch (error) {
       setTransferStatus(error instanceof Error ? error.message : 'Transfer request failed.')
@@ -486,14 +591,53 @@ export function GalaxyView({ musicControl }: { musicControl?: ReactNode }) {
     }
   }
 
-  function addTransientMessage(text: string, tone: TransientMessage['tone']) {
+  async function runOpeningBriefingAction(action: 'next' | 'back') {
+    if (!universeId || tutorialRequestInFlight.current) return
+    const token = cachedAuthToken()
+    if (!token) {
+      addTransientMessage('LOGIN REQUIRED TO START THIS CAREER MISSION.', 'correction')
+      return
+    }
+    tutorialRequestInFlight.current = true
+    setTutorialSaving(true)
+    playUiClick()
+    try {
+      const apiUrl = import.meta.env.VITE_SIMULATION_API_URL ?? 'http://localhost:5000'
+      const response = await fetch(`${apiUrl}/universes/${encodeURIComponent(universeId)}/career/briefing`, {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ action }),
+      })
+      const body = await response.json().catch(() => null) as { error?: string } | null
+      if (!response.ok) throw new Error(body?.error ?? `Briefing request failed (${response.status}).`)
+    } catch (error) {
+      addTransientMessage(error instanceof Error ? error.message : 'Could not advance mission briefing.', 'correction')
+    } finally {
+      tutorialRequestInFlight.current = false
+      setTutorialSaving(false)
+    }
+  }
+
+  function addTransientMessage(text: string, tone: TransientMessage['tone'] = 'info') {
     const id = nextMessageId.current++
-    setTransientMessages((messages) => [...messages, { id, text, tone }])
+    const message = { id, text, tone, receivedAt: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' }) }
+    setTransientMessages((messages) => [...messages, message])
+    setMessageHistory((messages) => [...messages, message])
+    if (rightTabRef.current !== 'messages') setHasUnreadMessages(true)
     const timer = window.setTimeout(() => {
       messageTimers.current.delete(id)
       setTransientMessages((messages) => messages.filter((message) => message.id !== id))
     }, 4000)
     messageTimers.current.set(id, timer)
+  }
+
+  function notifyTutorialTransferWait() {
+    const now = Date.now()
+    // The map can receive several pointer events from a single tap. Keep the
+    // notification useful without filling the message log with duplicates.
+    if (now - tutorialWaitNoticeAt.current < 1_200) return
+    tutorialWaitNoticeAt.current = now
+    addTransientMessage('TUTORIAL IN PROGRESS · LET’S WAIT TILL THE TRANSFER IS COMPLETE.', 'info')
   }
 
   async function verifyPredictedHit(projectileId: string, targetId: string, hitTime: number, clientDistance: number) {
@@ -566,9 +710,21 @@ export function GalaxyView({ musicControl }: { musicControl?: ReactNode }) {
     }
   }
 
+  function openRightTab(tab: 'command' | 'messages') {
+    playUiClick()
+    rightTabRef.current = tab
+    setRightTab(tab)
+    if (tab === 'messages') setHasUnreadMessages(false)
+  }
+
   return (
     <div className={`galaxy-shell${tutorialActive ? ' tutorial-active' : ''}${combatTutorialActive ? ' combat-tutorial' : ''}${combatTutorialStep === 2 ? ' combat-target-lock' : ''}${tutorialMapColorVisible ? ' tutorial-map-color-visible' : ''}${matchPaused ? ' match-paused' : ''}`}>
       <div ref={host} className="galaxy-view" aria-label="Galaxy map" />
+      {combatTutorialStep === 4 && <div
+        className="tutorial-wait-lock"
+        aria-label="Tutorial transfer in progress"
+        aria-hidden="true"
+      />}
       {aimingGunId && <button type="button" className="aim-cancel-overlay" onClick={() => { playUiClick(); setAimingGunId(null) }}>
         <b>×</b><span>CANCEL AIMING MODE</span>
       </button>}
@@ -615,12 +771,39 @@ export function GalaxyView({ musicControl }: { musicControl?: ReactNode }) {
         })}
         <div className="sidebar-music">{musicControl}</div>
       </aside>
-      {localDefeat?.defeated && <TerminalOverlay tone="lost" reason={localDefeat.reasons.join(' · ')} />}
-      {won && <TerminalOverlay tone="won" reason="ALL OTHER PLAYERS ARE DEFEATED." />}
+      {localDefeat?.defeated && <TerminalOverlay
+        tone="lost"
+        reason={localDefeatReason}
+        actions={levelOneCareer || levelTwoCareer
+          ? <button type="button" disabled={careerRetrying} onClick={() => void retryCareerLevel()}>{careerRetrying ? 'RESETTING…' : 'TRY AGAIN'}</button>
+          : <button type="button" onClick={() => { window.location.assign('/?stage=intro-universe') }}>RETURN HOME</button>}
+      />}
+      {won && <TerminalOverlay
+        tone="won"
+        reason="ALL OTHER PLAYERS ARE DEFEATED."
+        actions={isLoggedInCareerOwner
+          ? <button type="button" disabled={careerCompletionState !== 'saved'} onClick={() => { window.location.assign('/?stage=intro-universe') }}>
+              {careerCompletionState === 'saving' ? 'RECORDING VICTORY…' : careerCompletionState === 'saved' ? levelOneCareer ? 'LEVEL 2 ›' : 'RETURN TO CAREER ›' : 'RETRYING CAREER SAVE…'}
+            </button>
+          : <>
+              <button type="button" onClick={() => { window.location.assign('/intro/login') }}>LOGIN / SIGN UP TO SAVE PROGRESS</button>
+              <button type="button" disabled>PROCEED TO LEVEL 2</button>
+            </>}
+      />}
       {enemyContactProgress !== null && <div className="enemy-contact-progress" aria-label="Incoming radar contact"><i ref={contactProgressFill} style={{ transform: `scaleX(${enemyContactProgress})` }} /></div>}
+      <div className="transient-messages" aria-live="polite">
+        {transientMessages.map((message) => (
+          <aside key={message.id} className={`transient-message ${message.tone}`} role="status">{message.text}</aside>
+        ))}
+      </div>
       <aside className={`game-sidebar game-sidebar-right${rightCollapsed ? ' collapsed' : ''}`}>
         <button className="sidebar-collapse" onClick={() => setRightCollapsed((value) => !value)}>{rightCollapsed ? '‹' : '›'}</button>
         <span className="sidebar-title">COMMAND CENTER</span>
+        <div className="command-tabs" role="tablist" aria-label="Command center views">
+          <button type="button" role="tab" aria-selected={rightTab === 'command'} className={rightTab === 'command' ? 'active' : ''} onClick={() => openRightTab('command')}>COMMAND</button>
+          <button type="button" role="tab" aria-selected={rightTab === 'messages'} className={rightTab === 'messages' ? 'active' : ''} onClick={() => openRightTab('messages')}>MESSAGES{hasUnreadMessages && <i aria-label="Unread messages" />}</button>
+        </div>
+        {rightTab === 'command' ? <div className="command-tab-content">
         {selectedObjectId && selectedObject && <div className={`selected-status ${selectedObject.owner ? selectedObject.owner === currentUsername ? 'owned' : 'hostile' : 'neutral'}`}>
           {selectedDetected ? <>
             <strong>{shortId(selectedObjectId)}</strong><span>TYPE · {selectedObject.type ?? 'UNKNOWN'}</span><span>SUBTYPE · {selectedObject.sub_type ?? 'UNKNOWN'}</span>
@@ -632,11 +815,6 @@ export function GalaxyView({ musicControl }: { musicControl?: ReactNode }) {
       <div className="zoom-controls" aria-label="Map zoom controls">
         <button type="button" aria-label="Zoom in" onClick={(event) => { playUiClick(); renderer.current?.zoomBy(1.2, { x: event.clientX, y: event.clientY }) }}>+</button>
         <button type="button" aria-label="Zoom out" onClick={(event) => { playUiClick(); renderer.current?.zoomBy(1 / 1.2, { x: event.clientX, y: event.clientY }) }}>−</button>
-      </div>
-      <div className="transient-messages" aria-live="polite">
-        {transientMessages.map((message) => (
-          <aside key={message.id} className={`transient-message ${message.tone}`} role="status">{message.text}</aside>
-        ))}
       </div>
       {controlsSelectedObject && selectedObject?.type === 'ARTIFICIAL' && (
         <div ref={actionPanelRef} className="transfer-panel">
@@ -693,8 +871,24 @@ export function GalaxyView({ musicControl }: { musicControl?: ReactNode }) {
             </button>
           ))}
       </section>
+      </div> : <section className="message-history" aria-live="polite">
+        <span className="sidebar-title">MESSAGE LOG</span>
+        {messageHistory.length === 0 ? <small>NO MESSAGES RECEIVED.</small> : messageHistory.slice().reverse().map((message) => (
+          <article key={message.id} className={`message-history-entry ${message.tone}`}>
+            <time>{message.receivedAt}</time><span>{message.text}</span>
+          </article>
+        ))}
+      </section>}
       </aside>
       {tutorialPointer && <TutorialPointer pointer={tutorialPointer} />}
+      {openingBriefing && openingBriefingMessages.length > 0 && <OpeningBriefingGuide
+        message={openingBriefingMessages[openingBriefingStep]}
+        step={openingBriefingStep}
+        total={openingBriefingMessages.length}
+        saving={tutorialSaving}
+        onBack={() => void runOpeningBriefingAction('back')}
+        onNext={() => void runOpeningBriefingAction('next')}
+      />}
       {initialTutorialActive && tutorialStep !== null && <TutorialGuide
           step={tutorialStep}
           revealed={tutorialRevealed}
@@ -714,6 +908,16 @@ export function GalaxyView({ musicControl }: { musicControl?: ReactNode }) {
       />}
     </div>
   )
+}
+
+function OpeningBriefingGuide({ message, step, total, saving, onBack, onNext }: { message: string; step: number; total: number; saving: boolean; onBack: () => void; onNext: () => void }) {
+  return <section className="tutorial-guide opening-briefing-guide" role="dialog" aria-modal="true" aria-label="Mission briefing">
+    <p>{message}</p>
+    <div>
+      {step > 0 && <button type="button" onClick={onBack}>‹ BACK</button>}
+      <button type="button" onClick={onNext}>{saving ? 'STARTING…' : step + 1 >= total ? 'BEGIN ›' : 'NEXT ›'}</button>
+    </div>
+  </section>
 }
 
 function CombatTutorialGuide({ step, saving, onNext }: { step: number; saving: boolean; onNext: () => void }) {
@@ -768,11 +972,12 @@ function TutorialPointer({ pointer }: { pointer: { left: number; top: number; wi
   return <div className={`tutorial-pointer ${shape} ${tone}`} aria-hidden="true" style={style} />
 }
 
-function TerminalOverlay({ tone, reason }: { tone: 'won' | 'lost'; reason: string }) {
+function TerminalOverlay({ tone, reason, actions }: { tone: 'won' | 'lost'; reason: string; actions?: ReactNode }) {
   return <section className={`terminal-overlay ${tone}`} role="status" aria-live="assertive">
-    <div><strong>{tone === 'won' ? 'YOU WON' : 'YOU LOST'}</strong><span>{reason}</span></div>
+    <div><strong>{tone === 'won' ? 'YOU WON' : 'YOU LOST'}</strong><span>{reason}</span>{actions}</div>
   </section>
 }
+
 
 function defeatState(player: string, objects: Record<string, UniverseObject>) {
   const owned = Object.values(objects).filter((object) => object.owner === player)

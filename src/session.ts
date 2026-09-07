@@ -1,6 +1,7 @@
 const usernameKey = 'username'
 const careerGuestUserKey = 'career_guest_user_id'
 const universeInviteGuestUserKey = 'universe_invite_guest_user_id'
+const authTokenKey = 'auth_token'
 
 export function cachedUsername() {
   return sessionStorage.getItem(usernameKey)
@@ -8,7 +9,16 @@ export function cachedUsername() {
 
 export function cacheUsername(username: string) {
   localStorage.removeItem(universeInviteGuestUserKey)
+  localStorage.removeItem(careerGuestUserKey)
   sessionStorage.setItem(usernameKey, username)
+}
+
+export function cachedAuthToken() {
+  return sessionStorage.getItem(authTokenKey)
+}
+
+export function cacheAuthToken(token: string) {
+  sessionStorage.setItem(authTokenKey, token)
 }
 
 export function cachedCareerGuestUserId() {
@@ -17,6 +27,7 @@ export function cachedCareerGuestUserId() {
 
 export function cacheCareerGuestUserId(userId: string) {
   localStorage.removeItem(universeInviteGuestUserKey)
+  sessionStorage.removeItem(usernameKey)
   localStorage.setItem(careerGuestUserKey, userId)
 }
 
@@ -25,6 +36,8 @@ export function cachedUniverseInviteGuestUserId() {
 }
 
 export function cacheUniverseInviteGuestUserId(userId: string) {
+  sessionStorage.removeItem(usernameKey)
+  localStorage.removeItem(careerGuestUserKey)
   localStorage.setItem(universeInviteGuestUserKey, userId)
 }
 
@@ -41,7 +54,7 @@ export function ensureUniverseInviteGuestUserId() {
   return id
 }
 
-/** The current gameplay owner ID. A pending career identity is not a login. */
+/** The current gameplay owner ID. Invite/career identities are match-specific. */
 export function cachedPlayerId() {
-  return cachedUniverseInviteGuestUserId() ?? cachedUsername() ?? cachedCareerGuestUserId()
+  return cachedUniverseInviteGuestUserId() ?? cachedCareerGuestUserId() ?? cachedUsername()
 }

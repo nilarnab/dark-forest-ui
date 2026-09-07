@@ -1,11 +1,13 @@
 import { useEffect, useRef, useState } from 'react'
 import { playUiClick } from '../audio/sfx'
-import { cacheCareerGuestUserId, cachedCareerGuestUserId } from '../session'
+import { cacheCareerGuestUserId, cachedCareerGuestUserId, cachedUsername } from '../session'
 
 type InviteMode = 'choice' | 'creating'
 
 export function LevelOneInvitePage() {
+  const forceReset = new URLSearchParams(window.location.search).get('reset') === '1'
   const [cachedGuestId] = useState(() => cachedCareerGuestUserId())
+  const [accountUsername] = useState(() => cachedUsername())
   const [mode, setMode] = useState<InviteMode>(() => cachedGuestId ? 'choice' : 'creating')
   const [status, setStatus] = useState('INITIALIZING PERSONAL SIGNAL…')
   const [progress, setProgress] = useState(0)
@@ -27,15 +29,28 @@ export function LevelOneInvitePage() {
     }, 50)
     try {
       const apiUrl = import.meta.env.VITE_SIMULATION_API_URL ?? 'http://localhost:5000'
-      const response = await fetch(`${apiUrl}/auth/career/invite/level1`, {
+      let response = await fetch(`${apiUrl}/auth/career/invite/level1`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ guest_user_id: cachedGuestId, reset }),
+        body: JSON.stringify(accountUsername
+          ? { username: accountUsername, reset }
+          : { guest_user_id: cachedGuestId, reset }),
         signal: controller.signal,
       })
-      const body = await response.json() as { ok?: boolean; error?: string; user_id?: string; universe_id?: string }
+      let body = await response.json() as { ok?: boolean; error?: string; user_id?: string; universe_id?: string }
+      // A stale local login must never block somebody from trying the game.
+      // Retry once through the existing anonymous Level 1 path.
+      if (accountUsername && (!response.ok || !body.ok) && !controller.signal.aborted) {
+        response = await fetch(`${apiUrl}/auth/career/invite/level1`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ guest_user_id: cachedGuestId, reset }),
+          signal: controller.signal,
+        })
+        body = await response.json() as { ok?: boolean; error?: string; user_id?: string; universe_id?: string }
+      }
       if (!response.ok || !body.ok || !body.user_id || !body.universe_id) throw new Error(body.error ?? 'Could not prepare Level 1.')
-      cacheCareerGuestUserId(body.user_id)
+      if (!accountUsername || body.user_id !== accountUsername) cacheCareerGuestUserId(body.user_id)
       if (alive.current) {
         setRequestPending(false)
         setStatus('FIRST CONTACT READY…')
@@ -62,7 +77,7 @@ export function LevelOneInvitePage() {
     // Reset the shared guard on the real mount so an in-flight successful
     // invite is allowed to navigate instead of being silently abandoned.
     alive.current = true
-    if (!cachedGuestId) void enter(false)
+    if (!cachedGuestId || forceReset) void enter(forceReset)
     return () => { alive.current = false }
     // `cachedGuestId` is intentionally fixed for this one invite visit.
     // eslint-disable-next-line react-hooks/exhaustive-deps

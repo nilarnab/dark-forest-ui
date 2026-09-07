@@ -1,12 +1,12 @@
 import { FormEvent, useEffect, useState } from 'react'
 import { playUiClick } from '../audio/sfx'
-import { cacheUsername, cachedUsername } from '../session'
+import { cacheAuthToken, cacheUsername, cachedCareerGuestUserId, cachedUsername } from '../session'
 
 function goTo(path: string) {
   window.location.assign(path)
 }
 
-export function LoginPage({ embedded = false, onBack, onAuthenticated }: { embedded?: boolean; onBack?: () => void; onAuthenticated?: () => void }) {
+export function LoginPage({ embedded = false, onBack, onAuthenticated }: { embedded?: boolean; onBack?: () => void; onAuthenticated?: () => void | Promise<void> }) {
   const [username, setUsername] = useState('')
   const [password, setPassword] = useState('')
   const [status, setStatus] = useState<string | null>(null)
@@ -14,9 +14,18 @@ export function LoginPage({ embedded = false, onBack, onAuthenticated }: { embed
 
   useEffect(() => {
     if (!cachedUsername()) return
-    if (onAuthenticated) onAuthenticated()
-    else goTo('/intro/universe')
+    void completeAuthentication()
   }, [onAuthenticated])
+
+  async function completeAuthentication() {
+    try {
+      if (onAuthenticated) await onAuthenticated()
+      else goTo('/intro/universe')
+    } catch (error) {
+      setStatus(error instanceof Error ? error.message : 'Could not save career progress.')
+      setSubmitting(false)
+    }
+  }
 
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault()
@@ -28,15 +37,15 @@ export function LoginPage({ embedded = false, onBack, onAuthenticated }: { embed
       const response = await fetch(`${apiUrl}/auth/login`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ username, password }),
+        body: JSON.stringify({ username, password, guest_user_id: cachedCareerGuestUserId() }),
       })
-      const body = await response.json() as { ok?: boolean; error?: string; username?: string; action?: 'login' | 'signup' }
+      const body = await response.json() as { ok?: boolean; error?: string; username?: string; auth_token?: string; action?: 'login' | 'signup' }
       if (!response.ok || !body.ok || !body.username) throw new Error(body.error ?? 'Authentication failed.')
       cacheUsername(body.username)
+      if (body.auth_token) cacheAuthToken(body.auth_token)
       setStatus(body.action === 'signup' ? 'ACCOUNT CREATED · ENTERING ARCADE…' : 'LOGIN ACCEPTED · ENTERING ARCADE…')
       window.setTimeout(() => {
-        if (onAuthenticated) onAuthenticated()
-        else goTo('/intro/universe')
+        void completeAuthentication()
       }, 350)
     } catch (error) {
       setStatus(error instanceof Error ? error.message : 'Authentication failed.')

@@ -5,7 +5,8 @@ import { STAR_DEATH_WAVE_DURATIONS, STAR_DEATH_WAVE_RADII, STAR_DEATH_WAVE_START
 
 type Position = { x: number; y: number }
 type TransferArc = { centre: Position; basisU: Position; basisV: Position; phaseStart: number; phaseEnd: number }
-type CurveState = { x: number; y: number; a: number; b: number; rotation: number; dotted: boolean; hostile?: boolean; transferArc?: TransferArc }
+type TransferLine = { start: Position; end: Position }
+type CurveState = { x: number; y: number; a: number; b: number; rotation: number; dotted: boolean; hostile?: boolean; transferArc?: TransferArc; transferLine?: TransferLine }
 type PendingPredictedHit = { targetId: string; predictedAt: number; clientDistance: number; verificationRequested?: boolean }
 type LocalProjectilePreview = { view: Graphics; rangeView: Graphics; start: Position; rotation: number; speed: number; firedAt: number; expiresAt: number; sourceId: string; hitRadius: number; lastPosition: Position; lastSimulationTime: number; pendingHit?: { targetId: string; hitTime: number; clientDistance: number }; stoppedPosition?: Position }
 type OpeningCamera = { startedAt: number; startZoom: number; endZoom: number; startFocus: Position; endFocus: Position }
@@ -17,6 +18,11 @@ const subtypeIconUrls: Record<string, string> = {
   cruise_level_1: '/icons/scout-ship.svg',
 }
 
+// Stars do not yet persist their death-blast radius in Firebase. Keep the UI
+// aligned with the server's default, while allowing a deployment to override
+// it alongside the backend `STAR_DEATH_BLAST_RADIUS` setting.
+const DEFAULT_STAR_DEATH_BLAST_RADIUS = Number(import.meta.env.VITE_STAR_DEATH_BLAST_RADIUS ?? 200)
+
 export class GalaxyRenderer {
   private app: Application
   private world = new Container()
@@ -24,6 +30,7 @@ export class GalaxyRenderer {
   private grid = new Container()
   private radarRanges = new Container()
   private blastRanges = new Container()
+  private starHoverBlast = new Graphics()
   private curves = new Container()
   private objects = new Container()
   private ownerIndicators = new Container()
@@ -94,6 +101,7 @@ export class GalaxyRenderer {
   private aimSourceId: string | null = null
   private aimRange = 0
   private aimPointer: Position | null = null
+  private hoveredStarId: string | null = null
 
   constructor(
     private host: HTMLElement,
@@ -126,6 +134,8 @@ export class GalaxyRenderer {
     })
     this.starfield.addChild(this.makeStarfield())
     this.world.addChild(this.starfield, this.grid, this.radarRanges, this.blastRanges, this.curves, this.objects, this.ownerIndicators, this.hitEffects, this.aimPreview, this.transferPreview, this.selections)
+    this.starHoverBlast.eventMode = 'none'
+    this.blastRanges.addChild(this.starHoverBlast)
     // The aiming guide is display-only. It must never absorb a map click.
     this.aimPreview.eventMode = 'none'
     this.grid.addChild(this.makeGrid())
@@ -478,6 +488,10 @@ export class GalaxyRenderer {
       let hoverRing: Graphics | null = null
       view.on('pointerover', () => {
         this.app.canvas.style.cursor = 'pointer'
+        if (isStarObject(this.predictionObjects[id] ?? object)) {
+          this.hoveredStarId = id
+          return
+        }
         if (!hoverRing) {
           hoverRing = new Graphics().circle(0, 0, 14).stroke({ color: 0x79b8ff, width: 1.5, alpha: 0.95, pixelLine: true })
           view!.addChild(hoverRing)
@@ -485,6 +499,10 @@ export class GalaxyRenderer {
       })
       view.on('pointerout', () => {
         this.app.canvas.style.cursor = 'grab'
+        if (this.hoveredStarId === id) {
+          this.hoveredStarId = null
+          this.starHoverBlast.clear()
+        }
         hoverRing?.destroy()
         hoverRing = null
       })
@@ -506,10 +524,11 @@ export class GalaxyRenderer {
   }
 
   private trackStarLife(id: string, object: UniverseObject) {
-    if (this.darkForest && object.owner !== this.ownerUsername && !this.detectedObjectIds.has(id)) return
     const life = object.life
     const previousLife = this.knownLife.get(id)
-    if (isStarObject(object) && typeof life === 'number' && life <= 0 && typeof previousLife === 'number' && previousLife > 0) {
+    // A star's collapse is a visible astronomical event, not hidden tactical
+    // information. It must play even if it died before entering radar range.
+    if (isStarObject(object) && typeof life === 'number' && life <= 0 && previousLife !== 0) {
       const position = objectPosition(object) ?? this.objectTargets.get(id)
       if (position) this.triggerStarDeathEffect(id, position)
     }
@@ -520,12 +539,8 @@ export class GalaxyRenderer {
     if (!isStarObject(object)) return
     const marker = view.children.find((child): child is Graphics => child instanceof Graphics)
     if (!marker) return
-    if (this.darkForest && object.owner !== this.ownerUsername && !this.detectedObjectIds.has(id)) {
-      // An unscanned star is an anonymous white light—not a health readout.
-      marker.clear().circle(0, 0, 4).fill({ color: 0xf2f7ff })
-      marker.alpha = 1
-      return
-    }
+    // The ownership/status UI remains radar-gated, but an ageing or dying
+    // star visibly changes colour and size for every observer.
     const target = lifeFraction(object)
     const appearance = this.displayedStarLife.get(id) ?? { current: target, target }
     appearance.target = target
@@ -631,7 +646,7 @@ export class GalaxyRenderer {
         if (typeof curve.valid_till === 'number' && curve.valid_till !== -1 && curve.valid_till <= displayTime) continue
         const id = `${objectId}:${index}`
         const focus = curve.focus1 ? allObjects[curve.focus1] : undefined
-        if (!focus && curve.motion_type !== 'INTERSTELLAR_ELLIPSE') continue
+        if (!focus && curve.motion_type !== 'INTERSTELLAR_ELLIPSE' && curve.motion_type !== 'TRANSFER') continue
         // Curves remain useful without a visible focus object. In that case,
         // display the curve in the world-origin reference frame.
         const focusPosition = objectPosition(focus ?? {}) ?? { x: 0, y: 0 }
@@ -973,6 +988,17 @@ export class GalaxyRenderer {
       view.alpha = projectile.alpha
       drawBlastRange(view, radius, (Math.sin((now / 1000) * Math.PI * 6) + 1) / 2)
     })
+    const blastId = this.hoveredStarId
+    const hoveredStar = blastId ? this.objectTargets.get(blastId) : null
+    if (hoveredStar && blastId && isStarObject(this.predictionObjects[blastId] ?? {})) {
+      const object = this.predictionObjects[blastId] ?? {}
+      const radius = typeof object.death_blast_radius === 'number' ? object.death_blast_radius : DEFAULT_STAR_DEATH_BLAST_RADIUS
+      this.starHoverBlast.position.set(hoveredStar.x, hoveredStar.y)
+      drawStarBlastRadius(this.starHoverBlast, Number.isFinite(radius) && radius > 0 ? radius : 200)
+      this.starHoverBlast.alpha = 1
+    } else {
+      this.starHoverBlast.alpha = 0
+    }
     this.drawTransferPreview()
     this.drawAimPreview()
 
@@ -1480,9 +1506,16 @@ function frameNaturalObjects(entries: [string, UniverseObject][], width: number,
   const padding = 260
   const spanX = Math.max(120, maxX - minX + padding * 2)
   const spanY = Math.max(120, maxY - minY + padding * 2)
+  // On laptop/desktop layouts both sidebars overlay the canvas. Fit the star
+  // chart into the unobstructed centre lane, rather than treating the pixels
+  // hidden behind those panels as usable map space. Mobile sidebars start
+  // collapsed, so the complete viewport remains available there.
+  const sidebarInset = width > 640 ? 310 : 24
+  const visibleWidth = Math.max(160, width - sidebarInset * 2)
+  const visibleHeight = Math.max(160, height - 48)
   return {
     focus: { x: (minX + maxX) / 2, y: (minY + maxY) / 2 },
-    zoom: Math.min(2, Math.max(0.08, Math.min(width / spanX, height / spanY))),
+    zoom: Math.min(2, Math.max(0.08, Math.min(visibleWidth / spanX, visibleHeight / spanY))),
   }
 }
 
@@ -1498,6 +1531,16 @@ function curveEntries(curves: UniverseObject['curves']): [string, Curve][] {
 }
 
 function curveState(focus: Position, curve: Curve): CurveState {
+  if (curve.type === 'STRAIGHT_LINE' && curve.motion_type === 'TRANSFER') {
+    const start = { x: curve.start_location?.x ?? 0, y: curve.start_location?.y ?? 0 }
+    const vector = curve.direction_vector
+    const vectorLength = Math.hypot(vector?.x ?? 0, vector?.y ?? 0)
+    const distance = curve.arc_length ?? curve.major_axis ?? 0
+    const end = vectorLength > 0
+      ? { x: start.x + ((vector?.x ?? 0) / vectorLength) * distance, y: start.y + ((vector?.y ?? 0) / vectorLength) * distance }
+      : { x: curve.arrival_location?.x ?? start.x, y: curve.arrival_location?.y ?? start.y }
+    return { x: 0, y: 0, a: 0, b: 0, rotation: 0, dotted: Boolean(curve.dotted), transferLine: { start, end } }
+  }
   const a = curve.major_axis
   const b = curve.minor_axis ?? a * Math.sqrt(Math.max(0, 1 - curve.eccentricity ** 2))
   const rotation = (curve.rotation * Math.PI) / 180
@@ -1544,11 +1587,30 @@ function interpolateCurve(current: CurveState, target: CurveState, amount: numbe
     dotted: target.dotted,
     hostile: target.hostile,
     transferArc: target.transferArc,
+    transferLine: target.transferLine,
   }
 }
 
 function drawEllipse(graphics: Graphics, curve: CurveState) {
   graphics.clear()
+  if (curve.transferLine) {
+    const { start, end } = curve.transferLine
+    if (curve.dotted) {
+      const segments = 32
+      for (let index = 0; index < segments; index += 2) {
+        const from = index / segments
+        const to = (index + 1) / segments
+        graphics.moveTo(start.x + (end.x - start.x) * from, start.y + (end.y - start.y) * from)
+          .lineTo(start.x + (end.x - start.x) * to, start.y + (end.y - start.y) * to)
+      }
+    } else {
+      graphics.moveTo(start.x, start.y).lineTo(end.x, end.y)
+    }
+    graphics.stroke({ color: curve.hostile ? 0xff5d5d : curve.dotted ? 0x70f0ab : 0x42637f, width: 1, alpha: 0.9, pixelLine: true })
+    graphics.position.set(0, 0)
+    graphics.rotation = 0
+    return
+  }
   if (curve.transferArc) {
     const { centre, basisU, basisV, phaseStart, phaseEnd } = curve.transferArc
     const samples = 96
@@ -1598,6 +1660,13 @@ function drawBlastRange(graphics: Graphics, radius: number, flicker: number) {
     .circle(0, 0, radius)
     .fill({ color: 0xff2f2f, alpha: 0.045 + flicker * 0.08 })
     .stroke({ color: 0xff5a52, width: 1, alpha: 0.2 + flicker * 0.35, pixelLine: true })
+}
+
+function drawStarBlastRadius(graphics: Graphics, radius: number) {
+  graphics.clear()
+    .circle(0, 0, radius)
+    .fill({ color: 0xff3a2f, alpha: 0.045 })
+    .stroke({ color: 0xff755c, width: 1, alpha: 0.7, pixelLine: true })
 }
 
 function rippleProgress(id: string, now: number) {

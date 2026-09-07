@@ -15,7 +15,7 @@ export function predictPositions(objects: Record<string, UniverseObject>, simula
     const object = objects[id]
     if (!object) return null
     evaluating.add(id)
-    const curve = activeCurve(object.curves, simulationTime)
+    const curve = activeCurve(object.curves, simulationTime, object)
     const position = curve ? predictCurve(curve, object, predictObject, simulationTime) : storedPosition(object)
     evaluating.delete(id)
     if (position) positions.set(id, position)
@@ -26,15 +26,16 @@ export function predictPositions(objects: Record<string, UniverseObject>, simula
   return positions
 }
 
-function activeCurve(curves: UniverseObject['curves'], time: number): Curve | null {
+function activeCurve(curves: UniverseObject['curves'], time: number, object: UniverseObject): Curve | null {
   for (const curve of curveList(curves)) {
     const validFrom = number(curve.valid_from, Number.NEGATIVE_INFINITY)
     const validTill = number(curve.valid_till, -1)
     const scheduled = curve.active === true || curve.valid_from !== undefined
-    // Keep an expired projectile at its endpoint until the worker removes
-    // the whole object on the next tick. Otherwise it falls back to an old
-    // Firebase location and visibly flies backwards.
-    if (scheduled && validFrom <= time && (validTill === -1 || time < validTill || curve.type === 'STRAIGHT_LINE')) return curve
+    // Keep an expired projectile at its endpoint until cleanup removes it.
+    // Transfers must not use this exception: after arrival, their scheduled
+    // destination orbit needs to become the active curve.
+    const isProjectile = object.sub_type === 'PROJECTILE'
+    if (scheduled && validFrom <= time && (validTill === -1 || time < validTill || (isProjectile && curve.type === 'STRAIGHT_LINE'))) return curve
   }
   return null
 }

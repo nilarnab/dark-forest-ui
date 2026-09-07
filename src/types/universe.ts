@@ -19,6 +19,8 @@ export interface Curve {
   direction?: number
   start_location?: { x?: number; y?: number }
   direction_vector?: { x?: number; y?: number }
+  arrival_location?: { x?: number; y?: number }
+  arc_length?: number
   dotted?: boolean
   active?: boolean
 }
@@ -42,6 +44,9 @@ export interface UniverseObject {
   source_objectid?: string
   client_shot_id?: string
   delete_at?: number
+  death_blast_radius?: number
+  death_blast_damage?: number
+  show_blast_radius?: boolean
 }
 
 export interface AttachedObject {
@@ -73,6 +78,16 @@ export interface Universe {
     enemy_contact_expected_at?: number
     enemy_contact_progress_starts_at?: number
     combat_tutorial_step?: number
+    level_completed?: boolean
+    completed_at?: number
+    opening_briefing?: {
+      step?: number
+      completed?: boolean
+      completed_at?: number
+      messages?: string[]
+    }
+    level_two_enemy_home_star_id?: string
+    level_two_cluster_target_id?: string
   }
   participants?: Record<string, { type?: 'HUMAN' | 'AGENT' | string }>
   objects?: Record<string, UniverseObject>
@@ -87,4 +102,5 @@ export interface UniverseEvent {
   target_id?: string
   hit_time?: number
   location?: { x?: number; y?: number }
+  source_objectid?: string
 }
