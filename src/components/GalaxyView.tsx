@@ -487,8 +487,8 @@ export function GalaxyView({ musicControl }: { musicControl?: ReactNode }) {
     starBlastRequests.current.clear()
     seenStarBlastEvents.current.clear()
   }, [universeId])
-  useEffect(() => {
-    if (!won || !isLoggedInCareerOwner || careerCompletionRequested.current) return
+  function saveCareerVictory() {
+    if (!won || universe?.career !== true || careerCompletionRequested.current) return
     careerCompletionRequested.current = true
     setCareerCompletionState('saving')
     const apiUrl = import.meta.env.VITE_SIMULATION_API_URL ?? 'http://localhost:5000'
@@ -504,7 +504,10 @@ export function GalaxyView({ musicControl }: { musicControl?: ReactNode }) {
       careerCompletionRequested.current = false
       setCareerCompletionState('failed')
     })
-  }, [isLoggedInCareerOwner, universeId, won, currentUsername])
+  }
+  useEffect(() => {
+    saveCareerVictory()
+  }, [universe?.career, universeId, won, currentUsername])
   useEffect(() => {
     const enabled = orbitTransferMode && !maneuverBlocked && selectedObject?.type === 'ARTIFICIAL' && transferTarget?.type === 'NATURAL'
     renderer.current?.setTransferPreview(
@@ -851,12 +854,11 @@ export function GalaxyView({ musicControl }: { musicControl?: ReactNode }) {
         tone="won"
         reason="ALL OTHER PLAYERS ARE DEFEATED."
         actions={isLoggedInCareerOwner
-          ? <button type="button" disabled={careerCompletionState !== 'saved'} onClick={() => { window.location.assign('/?stage=intro-universe') }}>
-              {careerCompletionState === 'saving' ? 'RECORDING VICTORY…' : careerCompletionState === 'saved' ? levelOneCareer ? 'LEVEL 2 ›' : 'RETURN TO CAREER ›' : 'RETRYING CAREER SAVE…'}
+          ? <button type="button" disabled={careerCompletionState === 'saving'} onClick={() => { if (careerCompletionState === 'saved') window.location.assign('/?stage=intro-universe'); else saveCareerVictory() }}>
+              {careerCompletionState === 'saving' ? 'RECORDING VICTORY…' : careerCompletionState === 'saved' ? levelOneCareer ? 'LEVEL 2 ›' : 'RETURN TO CAREER ›' : 'RETRY CAREER SAVE'}
             </button>
           : <>
-              <button type="button" onClick={() => { window.location.assign('/intro/login') }}>LOGIN / SIGN UP TO SAVE PROGRESS</button>
-              <button type="button" disabled>PROCEED TO LEVEL 2</button>
+              <button type="button" disabled={universe?.career === true && careerCompletionState === 'saving'} onClick={() => { if (universe?.career !== true || careerCompletionState === 'saved') window.location.assign('/intro/login'); else saveCareerVictory() }}>{universe?.career === true && careerCompletionState !== 'saved' ? careerCompletionState === 'saving' ? 'RECORDING VICTORY…' : 'RETRY CAREER SAVE' : 'LOGIN / SIGN UP TO PROCEED'}</button>
             </>}
       />}
       {enemyContactProgress !== null && <div className="enemy-contact-progress" aria-label="Incoming radar contact"><i ref={contactProgressFill} style={{ transform: `scaleX(${enemyContactProgress})` }} /></div>}
