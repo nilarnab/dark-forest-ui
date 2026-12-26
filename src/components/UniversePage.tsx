@@ -85,9 +85,19 @@ export function UniversePage({ embedded = false, onBack, onCreateNew }: { embedd
           : [null, null]
         const careerState = careerStateResult?.status === 'fulfilled' ? careerStateResult.value.val() : null
         setCareerUniverseId(careerId)
-        setCareerLevel(careerLevelResult?.status === 'fulfilled' ? Number(careerLevelResult.value.val()) || null : null)
-        setCareerLevelComplete(Boolean(careerState && typeof careerState === 'object' && (careerState as Record<string, unknown>).level_completed === true))
-        setUniverses([...new Set([DEFAULT_ARCADE_UNIVERSE_ID, ...universeList(memberships).filter((id) => id !== careerId)])])
+        const currentLevel = careerLevelResult?.status === 'fulfilled' ? Number(careerLevelResult.value.val()) || 0 : 0
+        const completed = careerState?.level_completed === true
+        const careerIds = Object.entries(memberships ?? {}).filter(([, membership]) => (membership as { universe_type?: string } | null)?.universe_type === 'CAREER').map(([id]) => id)
+        const savedLevels = await Promise.all(careerIds.filter((id) => id !== careerId).map(async (id) => {
+          const snapshot = await get(ref(database, `universes/${id}`))
+          const saved = snapshot.val()
+          return saved?.career_owner === username && saved?.career_state?.level_completed === true ? Number(saved.career_level) || 0 : 0
+        }))
+        if (!live) return
+        const highest = Math.max(0, currentLevel - (completed ? 0 : 1), ...savedLevels)
+        setCareerLevel(highest)
+        setCareerLevelComplete(true)
+        setUniverses([...new Set([DEFAULT_ARCADE_UNIVERSE_ID, ...universeList(memberships).filter((id) => id !== careerId && !careerIds.includes(id))])])
         if (universeResult.status === 'rejected') throw universeResult.reason
         setLookup(typedUniverseId ? (universeResult.value?.exists() ? 'available' : 'missing') : 'idle')
       } catch (error) {
@@ -165,7 +175,7 @@ export function UniversePage({ embedded = false, onBack, onCreateNew }: { embedd
     <span className="intro-kicker">DARK FOREST · CAREER</span>
     <h1>CAREER</h1>
     {Array.from({ length: completedCareerLevel }, (_, index) => (
-      <div key={index + 1} className="career-level complete"><span>LEVEL {index + 1}</span><strong>COMPLETE</strong></div>
+      <div key={index + 1} className="career-level complete"><span>LEVEL {index + 1}</span><strong>COMPLETE</strong>{index < 2 && <button className="career-replay" type="button" onClick={() => { playUiClick(); if (index === 0) goTo('/invite/level1?reset=1'); else void enterLevelTwo() }}>REPLAY ›</button>}</div>
     ))}
     {nextCareerLevel === 1 && <button className="intro-mode career-next glowing" type="button" onClick={() => { playUiClick(); goTo(careerUniverseId ? '/invite/level1?reset=1' : '/invite/level1') }}>LEVEL 1 · READY · JOIN</button>}
     {nextCareerLevel === 2 && <button className="intro-mode career-next glowing" type="button" onClick={() => void enterLevelTwo()}>LEVEL 2 · READY · JOIN</button>}
