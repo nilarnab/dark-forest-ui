@@ -6,7 +6,7 @@ import type { RootState } from '../store'
 import { selectObject } from '../store/universeSlice'
 import { currentUniverseId } from '../firebase/listener'
 import type { UniverseObject } from '../types/universe'
-import { playGunFire, playUiClick } from '../audio/sfx'
+import { playGunFire, playUiClick, playMessageNotification } from '../audio/sfx'
 import { cachedAuthToken, cachedPlayerId, cachedUsername } from '../session'
 
 type TransientMessage = {
@@ -33,15 +33,17 @@ export function GalaxyView({ musicControl }: { musicControl?: ReactNode }) {
   const [transferRadius, setTransferRadius] = useState(100)
   const [transferStatus, setTransferStatus] = useState<string | null>(null)
   const [orbitTransferMode, setOrbitTransferMode] = useState(false)
+  const [fleetAimMode, setFleetAimMode] = useState(false)
+  const floatingTransferRef = useRef<HTMLButtonElement>(null)
+  const transferSending = useRef(false)
   const [leftCollapsed, setLeftCollapsed] = useState(() => window.innerWidth < 640)
   const [rightCollapsed, setRightCollapsed] = useState(() => window.innerWidth < 640)
   const [aimingGunId, setAimingGunId] = useState<string | null>(null)
+  const [revealShips, setRevealShips] = useState(false)
   const [localGunCooldowns, setLocalGunCooldowns] = useState<Record<string, number>>({})
   const localGunCooldownsRef = useRef<Record<string, number>>({})
   const [transientMessages, setTransientMessages] = useState<TransientMessage[]>([])
   const [messageHistory, setMessageHistory] = useState<TransientMessage[]>([])
-  const [rightTab, setRightTab] = useState<'command' | 'messages'>('command')
-  const [hasUnreadMessages, setHasUnreadMessages] = useState(false)
   const [clockPulse, setClockPulse] = useState(0)
   const [tutorialSaving, setTutorialSaving] = useState(false)
   const [tutorialRevealed, setTutorialRevealed] = useState(true)
@@ -56,7 +58,6 @@ export function GalaxyView({ musicControl }: { musicControl?: ReactNode }) {
   const starBlastTimers = useRef(new Map<string, number>())
   const starBlastRequests = useRef(new Set<string>())
   const seenStarBlastEvents = useRef(new Set<string>())
-  const rightTabRef = useRef<'command' | 'messages'>('command')
   const tutorialRequestInFlight = useRef(false)
   const tutorialIntermissionTimer = useRef<number | null>(null)
   const enemyContactRequested = useRef<string | null>(null)
@@ -129,6 +130,8 @@ export function GalaxyView({ musicControl }: { musicControl?: ReactNode }) {
     universe?.darkforest !== true || selectedObject.owner === currentUsername || detectedObjectIds.has(selectedObjectId ?? '')
   ))
   const maneuverBlocked = typeof selectedObject?.maneuver_blocked_till === 'number' && selectedObject.maneuver_blocked_till > currentTime
+  const pendingDeparture = maneuverBlocked ? Object.values(selectedObject?.curves ?? {}).find(curve => curve?.motion_type === 'ORBIT' && (curve.valid_from ?? -Infinity) <= currentTime && typeof curve.valid_till === 'number' && curve.valid_till > currentTime)?.valid_till : undefined
+  const [abortingTransfer, setAbortingTransfer] = useState(false)
   const guns = Object.entries(selectedObject?.objects ?? {}).filter(([, attached]) => attached.type === 'GUN')
   const activeGun = aimingGunId ? selectedObject?.objects?.[aimingGunId] : undefined
   const activeGunCooldown = typeof activeGun?.cooldown_seconds === 'number' ? activeGun.cooldown_seconds : 1
@@ -153,15 +156,15 @@ export function GalaxyView({ musicControl }: { musicControl?: ReactNode }) {
   const opponents = currentUsername ? participants.filter((player) => player !== currentUsername) : []
   const won = Boolean(currentUsername && !localDefeat?.defeated && opponents.length && opponents.every((player) => participantStates.get(player)?.defeated))
   const isLoggedInCareerOwner = Boolean(universe?.career === true && currentUsername && cachedUsername() === currentUsername)
-  const interaction = useRef({ objects, selectedObjectId, selectedObject, controlsSelectedObject, maneuverBlocked, currentTime, aimingGunId, orbitTransferMode, combatTutorialStep, assignedShipId, enemyStarId: universe?.career_state?.enemy_contact_star_id })
-  interaction.current = { objects, selectedObjectId, selectedObject, controlsSelectedObject, maneuverBlocked, currentTime, aimingGunId, orbitTransferMode, combatTutorialStep, assignedShipId, enemyStarId: universe?.career_state?.enemy_contact_star_id }
+  const interaction = useRef({ objects, selectedObjectId, selectedObject, controlsSelectedObject, maneuverBlocked, currentTime, aimingGunId, fleetAimMode, orbitTransferMode, combatTutorialStep, assignedShipId, enemyStarId: universe?.career_state?.enemy_contact_star_id })
+  interaction.current = { objects, selectedObjectId, selectedObject, controlsSelectedObject, maneuverBlocked, currentTime, aimingGunId, fleetAimMode, orbitTransferMode, combatTutorialStep, assignedShipId, enemyStarId: universe?.career_state?.enemy_contact_star_id }
 
   useEffect(() => {
     if (!host.current) return
     let mounted = true
     const galaxy = new GalaxyRenderer(
       host.current,
-      (id) => {
+      (id, point) => {
         console.log('Object clicked:', id)
         playUiClick()
         const current = interaction.current
@@ -186,14 +189,14 @@ export function GalaxyView({ musicControl }: { musicControl?: ReactNode }) {
           notifyTutorialTransferWait()
           return
         }
-        if (current.controlsSelectedObject && current.aimingGunId && current.selectedObjectId && current.selectedObject && clicked) {
-          const source = positionOf(current.selectedObject)
-          // Both ends of an aimed shot need to use the same predicted frame.
-          // `clicked.location` is only the last Firebase snapshot; using it
-          // while the source used the live renderer position skewed the angle
-          // for moving targets and made a ship appear to fire elsewhere.
-          const target = renderer.current?.getObjectPosition(id) ?? positionOf(clicked)
-          if (source && target) void fireShotRef.current?.(current.selectedObjectId, current.aimingGunId, source, target)
+        if (current.orbitTransferMode && clicked?.owner === cachedPlayerId() && clicked.type === 'ARTIFICIAL' && clicked.sub_type !== 'PROJECTILE') {
+          setTransferTargetId(null)
+          setTransferStatus(null)
+          dispatch(selectObject(id))
+          return
+        }
+        if (!current.orbitTransferMode && (current.fleetAimMode || current.controlsSelectedObject && current.aimingGunId) && clicked) {
+          fireFleet(point)
           return
         }
         if (current.orbitTransferMode && current.controlsSelectedObject && current.selectedObject?.type === 'ARTIFICIAL' && clicked?.type === 'NATURAL' && id !== current.selectedObjectId) {
@@ -206,6 +209,7 @@ export function GalaxyView({ musicControl }: { musicControl?: ReactNode }) {
           setTransferStatus(null)
           return
         }
+        if (current.orbitTransferMode) return
         setTransferTargetId(null)
         setTransferStatus(null)
         setOrbitTransferMode(false)
@@ -223,11 +227,11 @@ export function GalaxyView({ musicControl }: { musicControl?: ReactNode }) {
           return
         }
         if (current.combatTutorialStep !== null && current.combatTutorialStep < 5) return
-        if (current.controlsSelectedObject && current.aimingGunId && current.selectedObjectId && current.selectedObject) {
-          const source = positionOf(current.selectedObject)
-          if (source) void fireShotRef.current?.(current.selectedObjectId, current.aimingGunId, source, point)
+        if (!current.orbitTransferMode && (current.fleetAimMode || current.controlsSelectedObject && current.aimingGunId)) {
+          fireFleet(point)
           return
         }
+        if (current.orbitTransferMode) return
         setTransferTargetId(null)
         setTransferStatus(null)
         setOrbitTransferMode(false)
@@ -266,12 +270,35 @@ export function GalaxyView({ musicControl }: { musicControl?: ReactNode }) {
     if (rendererReady.current) renderer.current?.render(universe, selectedObjectId)
   }, [universe, selectedObjectId])
   useEffect(() => { renderer.current?.setOwnerUsername(currentUsername) }, [currentUsername])
+  useEffect(() => { renderer.current?.setRevealShips(revealShips && universe?.career_level === 3) }, [revealShips, universe?.career_level])
   useEffect(() => {
     setTransferTargetId(null)
-    setOrbitTransferMode(false)
+    if (interaction.current.orbitTransferMode) return
     const firstGun = Object.entries(selectedObject?.objects ?? {}).find(([, attached]) => attached.type === 'GUN')?.[0]
     setAimingGunId(controlsSelectedObject && selectedObject?.type === 'ARTIFICIAL' ? firstGun ?? null : null)
   }, [selectedObjectId])
+  function chooseMode(mode: 'aim' | 'transfer' | 'none') {
+    setTransferTargetId(null)
+    setTransferStatus(null)
+    setOrbitTransferMode(mode === 'transfer')
+    if (mode === 'transfer') dispatch(selectObject(null))
+    setFleetAimMode(mode === 'aim')
+    setAimingGunId(mode === 'aim' ? Object.entries(selectedObject?.objects ?? {}).find(([, gun]) => gun.type === 'GUN')?.[0] ?? null : null)
+  }
+
+  useEffect(() => {
+    if (tutorialActive || matchPaused || won || localDefeat?.defeated) return
+    const keydown = (event: KeyboardEvent) => {
+      if (event.repeat || event.ctrlKey || event.metaKey || event.altKey || (event.target instanceof HTMLElement && (event.target.matches('input, textarea, select') || event.target.isContentEditable))) return
+      const key = event.key.toLowerCase()
+      if (key !== 'a' && key !== 't' && key !== 'escape') return
+      event.preventDefault()
+      playUiClick()
+      chooseMode(key === 'a' ? 'aim' : key === 't' ? 'transfer' : 'none')
+    }
+    window.addEventListener('keydown', keydown)
+    return () => window.removeEventListener('keydown', keydown)
+  }, [tutorialActive, matchPaused, won, localDefeat?.defeated, selectedObject])
   useEffect(() => {
     if (universe?.active !== true) return
     const timer = window.setInterval(() => setClockPulse((value) => value + 1), 250)
@@ -517,9 +544,29 @@ export function GalaxyView({ musicControl }: { musicControl?: ReactNode }) {
     )
   }, [maneuverBlocked, orbitTransferMode, selectedObject, selectedObject?.type, transferRadius, transferTarget?.type, transferTargetId])
   useEffect(() => {
-    const range = typeof activeGun?.range === 'number' ? activeGun.range : Number(import.meta.env.VITE_PROJECTILE_RANGE ?? 400)
-    renderer.current?.setAimPreview(aimingGunId && selectedObjectId ? selectedObjectId : null, Number.isFinite(range) && range > 0 ? range : 400)
-  }, [activeGun?.range, aimingGunId, selectedObjectId])
+    renderer.current?.setTransferArrow(orbitTransferMode && controlsSelectedObject && !maneuverBlocked ? selectedObjectId : null)
+  }, [orbitTransferMode, controlsSelectedObject, maneuverBlocked, selectedObjectId])
+  useEffect(() => {
+    const sources = (fleetAimMode || aimingGunId && controlsSelectedObject) && !orbitTransferMode
+      ? fleetGuns(objects, currentUsername).map(({ objectId, range }) => ({ id: objectId, range })) : []
+    renderer.current?.setAimPreview(sources)
+  }, [objects, currentUsername, aimingGunId, controlsSelectedObject, orbitTransferMode, fleetAimMode])
+  useEffect(() => {
+    if (!orbitTransferMode || !transferTargetId || maneuverBlocked || tutorialActive) return
+    let frame = 0
+    const update = () => {
+      const bounds = renderer.current?.getObjectTutorialBounds(transferTargetId)
+      const button = floatingTransferRef.current
+      if (button && bounds) {
+        button.style.left = `${Math.max(80, Math.min(window.innerWidth - 80, bounds.left + bounds.width / 2))}px`
+        button.style.top = `${Math.max(85, Math.min(window.innerHeight - 40, bounds.top + bounds.height + 12))}px`
+        button.style.visibility = 'visible'
+      } else if (button) button.style.visibility = 'hidden'
+      frame = requestAnimationFrame(update)
+    }
+    update()
+    return () => cancelAnimationFrame(frame)
+  }, [orbitTransferMode, transferTargetId, maneuverBlocked, tutorialActive])
 
   async function retryCareerLevel() {
     if (levelOneCareer) {
@@ -534,13 +581,13 @@ export function GalaxyView({ musicControl }: { musicControl?: ReactNode }) {
     setCareerRetrying(true)
     try {
       const apiUrl = import.meta.env.VITE_SIMULATION_API_URL ?? 'http://localhost:5000'
-      const response = await fetch(`${apiUrl}/auth/career/invite/level2`, {
+      const response = await fetch(`${apiUrl}/auth/career/invite/level${universe?.career_level}`, {
         method: 'POST',
         headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
         body: JSON.stringify({ reset: true }),
       })
       const body = await response.json() as { ok?: boolean; universe_id?: string }
-      if (!response.ok || !body.ok || !body.universe_id) throw new Error('Could not reset Level 2.')
+      if (!response.ok || !body.ok || !body.universe_id) throw new Error('Could not reset career level.')
       window.location.assign(`/game?universe=${encodeURIComponent(body.universe_id)}`)
     } catch {
       setCareerRetrying(false)
@@ -548,8 +595,29 @@ export function GalaxyView({ musicControl }: { musicControl?: ReactNode }) {
     }
   }
 
+  async function abortTransfer() {
+    if (!selectedObjectId || pendingDeparture === undefined || abortingTransfer) return
+    setAbortingTransfer(true)
+    playUiClick()
+    try {
+      const apiUrl = import.meta.env.VITE_SIMULATION_API_URL ?? 'http://localhost:5000'
+      const response = await fetch(`${apiUrl}/universes/${encodeURIComponent(universeId)}/transfers/abort`, {
+        method: 'POST', headers: { Authorization: `Bearer ${cachedAuthToken() ?? ''}`, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ objectid: selectedObjectId, departure: pendingDeparture }),
+      })
+      const body = await response.json() as { ok?: boolean; error?: string }
+      if (!response.ok || !body.ok) throw new Error(body.error ?? 'Could not abort transfer.')
+      addTransientMessage('ORBIT TRANSFER ABORTED', 'info')
+    } catch (error) {
+      addTransientMessage(error instanceof Error ? error.message : 'Could not abort transfer.', 'correction')
+    } finally {
+      setAbortingTransfer(false)
+    }
+  }
+
   async function sendTransfer() {
-    if (!selectedObjectId || !transferTargetId || maneuverBlocked) return
+    if (!selectedObjectId || !transferTargetId || maneuverBlocked || transferSending.current) return
+    transferSending.current = true
     playUiClick()
     setTransferStatus('Sending maneuver…')
     try {
@@ -571,7 +639,20 @@ export function GalaxyView({ musicControl }: { musicControl?: ReactNode }) {
       setAimingGunId(guns[0]?.[0] ?? null)
     } catch (error) {
       setTransferStatus(error instanceof Error ? error.message : 'Transfer request failed.')
+    } finally {
+      transferSending.current = false
     }
+  }
+
+  function fireFleet(target: { x: number; y: number }) {
+    let inRange = false
+    for (const { objectId, gunId, object, range } of fleetGuns(interaction.current.objects, cachedPlayerId())) {
+      const source = renderer.current?.getObjectPosition(objectId) ?? positionOf(object)
+      if (!source || Math.hypot(target.x - source.x, target.y - source.y) > range) continue
+      inRange = true
+      void fireShotRef.current?.(objectId, gunId, source, target)
+    }
+    if (!inRange) addTransientMessage('Cursor is not present in range of any ships', 'info')
   }
 
   async function fireShot(objectId: string, gunId: string, source: { x: number; y: number }, target: { x: number; y: number }) {
@@ -580,10 +661,13 @@ export function GalaxyView({ musicControl }: { musicControl?: ReactNode }) {
     const clientFiredAt = renderer.current?.getSimulationTime() ?? 0
     // GalaxyRenderer's map callback is created once; use the ref-backed
     // current selection rather than the callback's initial React closure.
-    const gun = interaction.current.selectedObject?.objects?.[gunId]
+    const gun = interaction.current.objects[objectId]?.objects?.[gunId]
+    if (!gun || gun.type !== 'GUN') return
     const speed = typeof gun?.velocity === 'number' ? gun.velocity : 0
     const hitRadius = typeof gun?.hit_radius === 'number' ? gun.hit_radius : 0
-    const range = typeof gun?.range === 'number' ? gun.range : Number(import.meta.env.VITE_PROJECTILE_RANGE ?? 400)
+    const range = gunRange(gun.range)
+    const distance = Math.hypot(target.x - shotStart.x, target.y - shotStart.y)
+    if (distance > range || distance < 0.001) return
     const cooldownSeconds = typeof gun?.cooldown_seconds === 'number' ? gun.cooldown_seconds : 1
     const cooldownKey = `${objectId}:${gunId}`
     const readyAt = Math.max(
@@ -695,7 +779,7 @@ export function GalaxyView({ musicControl }: { musicControl?: ReactNode }) {
     const message = { id, text, tone, receivedAt: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' }) }
     setTransientMessages((messages) => [...messages, message])
     setMessageHistory((messages) => [...messages, message])
-    if (rightTabRef.current !== 'messages') setHasUnreadMessages(true)
+    playMessageNotification()
     const timer = window.setTimeout(() => {
       messageTimers.current.delete(id)
       setTransientMessages((messages) => messages.filter((message) => message.id !== id))
@@ -782,13 +866,6 @@ export function GalaxyView({ musicControl }: { musicControl?: ReactNode }) {
     }
   }
 
-  function openRightTab(tab: 'command' | 'messages') {
-    playUiClick()
-    rightTabRef.current = tab
-    setRightTab(tab)
-    if (tab === 'messages') setHasUnreadMessages(false)
-  }
-
   return (
     <div className={`galaxy-shell${tutorialActive ? ' tutorial-active' : ''}${combatTutorialActive ? ' combat-tutorial' : ''}${combatTutorialStep === 2 ? ' combat-target-lock' : ''}${tutorialMapColorVisible ? ' tutorial-map-color-visible' : ''}${matchPaused ? ' match-paused' : ''}`}>
       <div ref={host} className="galaxy-view" aria-label="Galaxy map" />
@@ -797,12 +874,18 @@ export function GalaxyView({ musicControl }: { musicControl?: ReactNode }) {
         aria-label="Tutorial transfer in progress"
         aria-hidden="true"
       />}
-      {aimingGunId && <button type="button" className="aim-cancel-overlay" onClick={() => { playUiClick(); setAimingGunId(null) }}>
+      {!tutorialActive && !matchPaused && <div className="combat-mode-toolbar">
+        <button type="button" aria-pressed={!orbitTransferMode && (fleetAimMode || Boolean(aimingGunId))} onClick={() => { playUiClick(); chooseMode('aim') }}><kbd>A</kbd> AIMING</button>
+        <button type="button" aria-pressed={orbitTransferMode} onClick={() => { playUiClick(); chooseMode('transfer') }}><kbd>T</kbd> ORBIT TRANSFER</button>
+        {(aimingGunId || fleetAimMode || orbitTransferMode) && <button type="button" onClick={() => { playUiClick(); chooseMode('none') }}><kbd>ESC</kbd> CANCEL</button>}
+      </div>}
+      {tutorialActive && aimingGunId && <button type="button" className="aim-cancel-overlay" onClick={() => { playUiClick(); chooseMode('none') }}>
         <b>×</b><span>CANCEL AIMING MODE</span>
       </button>}
       {orbitTransferMode && !transferTargetId && !maneuverBlocked && <div className="transfer-choice-overlay" role="status">
-        CHOOSE ANY STAR YOU WANT TO TRANSFER ORBIT TO
+        {controlsSelectedObject && selectedObject?.type === 'ARTIFICIAL' ? 'CHOOSE ANY STAR YOU WANT TO TRANSFER ORBIT TO' : 'SELECT ONE OF YOUR SHIPS'}
       </div>}
+      {!tutorialActive && orbitTransferMode && transferTargetId && !maneuverBlocked && <button ref={floatingTransferRef} type="button" className="floating-transfer-send" onClick={() => void sendTransfer()}>SEND TRANSFER ›</button>}
       <aside className={`game-sidebar game-sidebar-left${leftCollapsed ? ' collapsed' : ''}`}>
         <button className="sidebar-collapse" onClick={() => setLeftCollapsed((value) => !value)}>{leftCollapsed ? '›' : '‹'}</button>
         <span className="sidebar-title">UNIVERSE ID · {universeId}</span>
@@ -842,11 +925,22 @@ export function GalaxyView({ musicControl }: { musicControl?: ReactNode }) {
           </div>
         })}
         <div className="sidebar-music">{musicControl}</div>
+        {universe?.career === true && universe.career_level === 3 && <section className="match-control">
+          <button type="button" aria-pressed={revealShips} onClick={() => { playUiClick(); setRevealShips(value => !value) }}>{revealShips ? 'HIDE ENEMY SHIPS' : 'REVEAL ALL SHIPS'}</button>
+        </section>}
+        <section className="message-history" aria-live="polite">
+          <span className="sidebar-title">MESSAGE LOG</span>
+          {messageHistory.length === 0 ? <small>NO MESSAGES RECEIVED.</small> : messageHistory.slice().reverse().map((message) => (
+            <article key={message.id} className={`message-history-entry ${message.tone}`}>
+              <time>{message.receivedAt}</time><span>{message.text}</span>
+            </article>
+          ))}
+        </section>
       </aside>
       {localDefeat?.defeated && <TerminalOverlay
         tone="lost"
         reason={localDefeatReason}
-        actions={levelOneCareer || levelTwoCareer
+        actions={universe?.career === true
           ? <button type="button" disabled={careerRetrying} onClick={() => void retryCareerLevel()}>{careerRetrying ? 'RESETTING…' : 'TRY AGAIN'}</button>
           : <button type="button" onClick={() => { window.location.assign('/?stage=intro-universe') }}>RETURN HOME</button>}
       />}
@@ -870,11 +964,7 @@ export function GalaxyView({ musicControl }: { musicControl?: ReactNode }) {
       <aside className={`game-sidebar game-sidebar-right${rightCollapsed ? ' collapsed' : ''}`}>
         <button className="sidebar-collapse" onClick={() => setRightCollapsed((value) => !value)}>{rightCollapsed ? '‹' : '›'}</button>
         <span className="sidebar-title">COMMAND CENTER</span>
-        <div className="command-tabs" role="tablist" aria-label="Command center views">
-          <button type="button" role="tab" aria-selected={rightTab === 'command'} className={rightTab === 'command' ? 'active' : ''} onClick={() => openRightTab('command')}>COMMAND</button>
-          <button type="button" role="tab" aria-selected={rightTab === 'messages'} className={rightTab === 'messages' ? 'active' : ''} onClick={() => openRightTab('messages')}>MESSAGES{hasUnreadMessages && <i aria-label="Unread messages" />}</button>
-        </div>
-        {rightTab === 'command' ? <div className="command-tab-content">
+        <div className="command-tab-content">
         {selectedObjectId && selectedObject && <div className={`selected-status ${selectedObject.owner ? selectedObject.owner === currentUsername ? 'owned' : 'hostile' : 'neutral'}`}>
           {selectedDetected ? <>
             <strong>{shortId(selectedObjectId)}</strong><span>TYPE · {selectedObject.type ?? 'UNKNOWN'}</span><span>SUBTYPE · {selectedObject.sub_type ?? 'UNKNOWN'}</span>
@@ -896,7 +986,7 @@ export function GalaxyView({ musicControl }: { musicControl?: ReactNode }) {
                 <>
                   <span className="aiming-status">AIMING · click any map point</span>
                   {activeGunCooldownRemaining > 0 && <div className="gun-cooldown" aria-label={`Gun ready in ${activeGunCooldownRemaining.toFixed(1)} seconds`}><i style={{ transform: `scaleX(${activeGunCooldownProgress})` }} /><span>RECHARGING</span></div>}
-                  <button type="button" onClick={() => { playUiClick(); setAimingGunId(null) }}>CANCEL AIM</button>
+                  <button type="button" onClick={() => { playUiClick(); chooseMode('none') }}>CANCEL AIM</button>
                 </>
               ) : guns.map(([gunId, gun]) => (
                 <button key={gunId} type="button" onClick={() => { playUiClick(); setOrbitTransferMode(false); setTransferTargetId(null); setAimingGunId(gunId); setTransferStatus(null) }}>
@@ -907,6 +997,7 @@ export function GalaxyView({ musicControl }: { musicControl?: ReactNode }) {
           )}
           <div className="gun-actions">
             <span className="transfer-title">ORBIT</span>
+            {pendingDeparture !== undefined && !tutorialActive && <button type="button" disabled={abortingTransfer} onClick={() => void abortTransfer()}>{abortingTransfer ? 'ABORTING…' : 'ABORT TRANSFER'}</button>}
             {!orbitTransferMode ? (
               <button type="button" disabled={maneuverBlocked} onClick={() => { playUiClick(); if (combatTutorialStep === 1) { setAimingGunId(null); setOrbitTransferMode(true); setTransferStatus(null); void runTutorialAction('combat_orbit'); return }; setAimingGunId(null); setOrbitTransferMode(true); setTransferStatus(null) }}>
                 ORBIT TRANSFER
@@ -942,14 +1033,7 @@ export function GalaxyView({ musicControl }: { musicControl?: ReactNode }) {
             </button>
           ))}
       </section>
-      </div> : <section className="message-history" aria-live="polite">
-        <span className="sidebar-title">MESSAGE LOG</span>
-        {messageHistory.length === 0 ? <small>NO MESSAGES RECEIVED.</small> : messageHistory.slice().reverse().map((message) => (
-          <article key={message.id} className={`message-history-entry ${message.tone}`}>
-            <time>{message.receivedAt}</time><span>{message.text}</span>
-          </article>
-        ))}
-      </section>}
+      </div>
       </aside>
       {tutorialPointer && <TutorialPointer pointer={tutorialPointer} />}
       {openingBriefing && openingBriefingMessages.length > 0 && <OpeningBriefingGuide
@@ -1104,6 +1188,19 @@ function positionOf(object: UniverseObject) {
   const x = object.location?.x ?? object.position?.x ?? object.x
   const y = object.location?.y ?? object.position?.y ?? object.y
   return typeof x === 'number' && typeof y === 'number' ? { x, y } : null
+}
+
+function gunRange(value: unknown) {
+  const range = typeof value === 'number' ? value : Number(import.meta.env.VITE_PROJECTILE_RANGE ?? 400)
+  return Number.isFinite(range) && range > 0 ? range : 400
+}
+
+function fleetGuns(objects: Record<string, UniverseObject>, owner: string | null) {
+  if (!owner) return []
+  return Object.entries(objects).flatMap(([objectId, object]) => {
+    if (object.owner !== owner || object.type !== 'ARTIFICIAL' || object.sub_type === 'PROJECTILE' || (object.life ?? 1) <= 0) return []
+    return Object.entries(object.objects ?? {}).filter(([, gun]) => gun.type === 'GUN').map(([gunId, gun]) => ({ objectId, object, gunId, range: gunRange(gun.range) }))
+  })
 }
 
 function darkForestDetectedObjectIds(

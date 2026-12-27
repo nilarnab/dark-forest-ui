@@ -165,3 +165,15 @@ body { background: #02050a; font-family: ui-monospace, SFMono-Regular, Menlo, mo
 .mode-options button:hover, .mode-options button.selected { border-color: #4dd987; background: #0c3528; color: #ddffeb; box-shadow: 0 0 14px rgba(77, 217, 135, .22); }
 .career-replay { background: rgba(9, 35, 49, .85); border: 1px solid #4d809a; color: #b9d4e5; font: inherit; padding: 8px; cursor: pointer; }
 .career-replay:hover, .career-replay:focus-visible { border-color: #70f0ab; color: #70f0ab; }
+.combat-mode-toolbar { position: fixed; top: 16px; left: 50%; transform: translateX(-50%); z-index: 7; display: flex; gap: 6px; max-width: calc(100vw - 28px); }
+.combat-mode-toolbar button, .floating-transfer-send { border: 1px solid #4d809a; background: rgba(7, 23, 34, .85); color: #b9d4e5; padding: 8px 10px; font: 10px ui-monospace, monospace; cursor: pointer; white-space: nowrap; }
+.combat-mode-toolbar button[aria-pressed="true"], .combat-mode-toolbar button:hover { background: rgba(10, 85, 50, .65); border-color: #70f0ab; color: #d9ffe9; }
+.combat-mode-toolbar kbd { color: #83c9ff; font: inherit; }
+.combat-mode-toolbar ~ .transfer-choice-overlay { top: 58px; }
+.floating-transfer-send { position: fixed; z-index: 8; transform: translateX(-50%); visibility: hidden; background: rgba(10, 85, 50, .72); border-color: #70f0ab; color: #d9ffe9; box-shadow: 0 0 12px rgba(77, 217, 135, .24); }
+.floating-transfer-send:hover { background: rgba(20, 130, 70, .9); }
+.message-history-entry { animation: message-arrival-glow 1.4s ease-out; }
+@keyframes message-arrival-glow {
+  0% { border-color: #70f0ab; background: #125238; box-shadow: 0 0 14px rgba(77, 217, 135, .65); }
+  100% { box-shadow: none; }
+}

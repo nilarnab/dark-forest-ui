@@ -82,6 +82,7 @@ export class GalaxyRenderer {
   private predictionUniverse: Universe | null = null
   private predictionObjects: Record<string, UniverseObject> = {}
   private darkForest = false
+  private revealShips = false
   private visibleObjectIds = new Set<string>()
   // Detection controls intelligence/UI disclosure. Visibility additionally
   // includes all stars: in a Dark Forest you can see a star's light without
@@ -98,14 +99,14 @@ export class GalaxyRenderer {
   private previewRadius = 0
   private previewDragging = false
   private onPreviewRadiusChange: ((radius: number) => void) | null = null
-  private aimSourceId: string | null = null
-  private aimRange = 0
+  private aimSources: { id: string; range: number }[] = []
+  private transferArrowSourceId: string | null = null
   private aimPointer: Position | null = null
   private hoveredStarId: string | null = null
 
   constructor(
     private host: HTMLElement,
-  private onObjectClick: (id: string) => void,
+  private onObjectClick: (id: string, point: Position) => void,
   private onBlankClick: (position: Position) => void,
   private onHitCorrection: (message: string) => void,
   private onHitVerification: (projectileId: string, targetId: string, hitTime: number, clientDistance: number) => void,
@@ -261,9 +262,15 @@ export class GalaxyRenderer {
     this.drawTransferPreview()
   }
 
-  setAimPreview(sourceId: string | null, range: number) {
-    this.aimSourceId = sourceId
-    this.aimRange = range
+  setAimPreview(sources: { id: string; range: number }[]) {
+    this.aimSources = sources
+    if (!sources.length && !this.transferArrowSourceId) this.aimPointer = null
+    this.drawAimPreview()
+  }
+
+  setTransferArrow(sourceId: string | null) {
+    this.transferArrowSourceId = sourceId
+    if (!sourceId && !this.aimSources.length) this.aimPointer = null
     this.drawAimPreview()
   }
 
@@ -330,6 +337,11 @@ export class GalaxyRenderer {
     this.render(this.predictionUniverse, this.selectedId)
   }
 
+  setRevealShips(enabled: boolean) {
+    this.revealShips = enabled
+    this.render(this.predictionUniverse, this.selectedId)
+  }
+
   setTutorialRadarMuted(muted: boolean) {
     this.tutorialRadarMuted = muted
   }
@@ -381,6 +393,10 @@ export class GalaxyRenderer {
     })
     const detected = new Set<string>()
     for (const [id, object] of entries) {
+      if (this.revealShips && object.type === 'ARTIFICIAL' && object.sub_type !== 'PROJECTILE') {
+        detected.add(id)
+        continue
+      }
       if (object.owner === this.ownerUsername || object.source_objectid && this.predictionObjects[object.source_objectid]?.owner === this.ownerUsername) {
         detected.add(id)
         continue
@@ -514,7 +530,7 @@ export class GalaxyRenderer {
       })
       view.on('pointertap', (event) => {
         event.stopPropagation()
-        this.onObjectClick(id)
+        this.onObjectClick(id, this.world.toLocal(event.global))
       })
       this.objects.addChild(view)
       this.objectViews.set(id, view)
@@ -1111,6 +1127,7 @@ export class GalaxyRenderer {
       this.world.position.set(this.dragStart.worldX + event.clientX - this.dragStart.x, this.dragStart.worldY + event.clientY - this.dragStart.y)
     })
     canvas.addEventListener('pointerup', () => { this.dragging = false })
+    canvas.addEventListener('pointerleave', () => { this.aimPointer = null; this.drawAimPreview() })
     canvas.addEventListener('wheel', (event) => {
       event.preventDefault()
       this.zoomBy(event.deltaY > 0 ? 0.9 : 1.1, { x: event.clientX, y: event.clientY })
@@ -1148,42 +1165,59 @@ export class GalaxyRenderer {
   }
 
   private moveAimPreview = (event: FederatedPointerEvent) => {
-    if (!this.aimSourceId) return
-    this.aimPointer = this.world.toLocal(event.global)
+    if (!this.aimSources.length && !this.transferArrowSourceId) return
+    this.aimPointer = { x: event.global.x, y: event.global.y }
     this.drawAimPreview()
   }
 
   private drawAimPreview() {
     this.aimPreview.clear()
-    if (!this.aimSourceId || this.aimRange <= 0) return
-    const sourceView = this.objectViews.get(this.aimSourceId)
-    if (!sourceView) return
-    // Use the same analytic source position as `getObjectPosition()` and the
-    // Flask shot command. `sourceView` intentionally eases behind it for
-    // smooth ship motion; drawing from that eased position made a rapidly
-    // moving ship's guide point in a different direction than the projectile.
-    const source = this.objectTargets.get(this.aimSourceId) ?? { x: sourceView.x, y: sourceView.y }
-    // The circle is the gun's actual maximum travel distance; it remains
-    // visible even before the player moves the cursor to choose a direction.
-    this.aimPreview
-      .circle(source.x, source.y, this.aimRange)
-      .stroke({ color: 0xffe8a3, width: 1, alpha: 0.46, pixelLine: true })
-    if (!this.aimPointer) return
-    const dx = this.aimPointer.x - source.x
-    const dy = this.aimPointer.y - source.y
-    const length = Math.hypot(dx, dy)
-    if (length < 0.001) return
-    const directionX = dx / length
-    const directionY = dy / length
-    const dashLength = 12
-    const gapLength = 8
-    for (let distance = 0; distance < this.aimRange; distance += dashLength + gapLength) {
-      const end = Math.min(this.aimRange, distance + dashLength)
-      this.aimPreview
-        .moveTo(source.x + directionX * distance, source.y + directionY * distance)
-        .lineTo(source.x + directionX * end, source.y + directionY * end)
+    const pointer = this.aimPointer ? this.world.toLocal(this.aimPointer) : null
+    if (pointer && this.transferArrowSourceId) {
+      const source = this.objectTargets.get(this.transferArrowSourceId)
+      if (source) {
+        const dx = pointer.x - source.x, dy = pointer.y - source.y
+        const length = Math.hypot(dx, dy)
+        if (length > 0.001) {
+          const ux = dx / length, uy = dy / length
+          const head = Math.min(length / 2, 14 / this.world.scale.x)
+          const x = pointer.x - ux * head, y = pointer.y - uy * head
+          this.aimPreview.moveTo(source.x, source.y).lineTo(pointer.x, pointer.y)
+            .moveTo(x - uy * head * 0.45, y + ux * head * 0.45).lineTo(pointer.x, pointer.y)
+            .lineTo(x + uy * head * 0.45, y - ux * head * 0.45)
+            .stroke({ color: 0x83c9ff, width: 1.5, alpha: 0.9, pixelLine: true })
+        }
+      }
     }
-    this.aimPreview.stroke({ color: 0xffe8a3, width: 1, alpha: 0.85, pixelLine: true })
+    if (!this.aimSources.length) return
+    for (const { id, range } of this.aimSources) {
+      const source = this.objectTargets.get(id)
+      if (!source || range <= 0) continue
+      if (!pointer) continue
+      const dx = pointer.x - source.x
+      const dy = pointer.y - source.y
+      const length = Math.hypot(dx, dy)
+      if (length < 0.001) continue
+      const directionX = dx / length
+      const directionY = dy / length
+      const dashLength = 12
+      const gapLength = 8
+      for (let distance = 0; distance < range; distance += dashLength + gapLength) {
+        const end = Math.min(range, distance + dashLength)
+        this.aimPreview
+          .moveTo(source.x + directionX * distance, source.y + directionY * distance)
+          .lineTo(source.x + directionX * end, source.y + directionY * end)
+      }
+      this.aimPreview.stroke({ color: 0xffe8a3, width: 1, alpha: length <= range ? 0.85 : 0.3, pixelLine: true })
+    }
+    if (pointer) {
+      const { x, y } = pointer
+      const scale = 1 / this.world.scale.x
+      for (let radius = 12; radius >= 2; radius--) {
+        this.aimPreview.circle(x, y, radius * scale).fill({ color: 0xff3434, alpha: 0.055 })
+      }
+      this.aimPreview.circle(x, y, 2 * scale).fill({ color: 0xff7777, alpha: 0.9 })
+    }
   }
 
   private detectPredictedHits(positions: Map<string, Position>, simulationTime: number) {
@@ -1196,7 +1230,6 @@ export class GalaxyRenderer {
     for (const [projectileId, projectile] of Object.entries(this.predictionObjects)) {
       if (
         projectile.sub_type !== 'PROJECTILE'
-        || isExpiredProjectile(projectile, simulationTime)
         || this.localProjectilePreviews.has(projectileId)
         || this.hiddenProjectiles.has(projectileId)
         || this.pendingPredictedHits.has(projectileId)
@@ -1204,23 +1237,33 @@ export class GalaxyRenderer {
       const radius = projectile.hit_radius
       const current = positions.get(projectileId)
       if (typeof radius !== 'number' || radius <= 0 || !current) continue
-      const previous = this.lastObjectPositions.get(projectileId) ?? current
+      const firedAt = projectileFiredAt(projectile)
+      const expiry = curveEntries(projectile.curves).find(([, curve]) => curve.type === 'STRAIGHT_LINE')?.[1].valid_till ?? simulationTime
+      const isNew = !this.lastObjectPositions.has(projectileId)
+      const from = isNew ? firedAt ?? previousTime : Math.max(previousTime, firedAt ?? previousTime)
+      const until = expiry === -1 ? simulationTime : Math.min(simulationTime, expiry)
+      if (until <= from) continue
+      const startPositions = isNew || from !== previousTime ? predictPositions(this.predictionObjects, from) : this.lastObjectPositions
+      const endPositions = until !== simulationTime ? predictPositions(this.predictionObjects, until) : positions
+      const previous = startPositions.get(projectileId) ?? current
+      const endpoint = endPositions.get(projectileId) ?? current
       let firstHit: { targetId: string; fraction: number; clientDistance: number } | null = null
       for (const [targetId, target] of Object.entries(this.predictionObjects)) {
         if (targetId === projectileId || targetId === projectile.source_objectid || target.sub_type === 'PROJECTILE') continue
-        const targetPosition = positions.get(targetId)
-        const targetPrevious = this.lastObjectPositions.get(targetId) ?? targetPosition
+        if (typeof target.life === 'number' && target.life <= 0) continue
+        const targetPosition = endPositions.get(targetId)
+        const targetPrevious = startPositions.get(targetId) ?? targetPosition
         if (!targetPosition || !targetPrevious) continue
-        const fraction = sweptCircleIntersection(previous, current, targetPrevious, targetPosition, radius)
+        const fraction = sweptCircleIntersection(previous, endpoint, targetPrevious, targetPosition, radius)
         if (fraction === null || (firstHit && fraction >= firstHit.fraction)) continue
         firstHit = {
           targetId,
           fraction,
-          clientDistance: movingDistanceAt(previous, current, targetPrevious, targetPosition, fraction),
+          clientDistance: movingDistanceAt(previous, endpoint, targetPrevious, targetPosition, fraction),
         }
       }
       if (firstHit) {
-        const hitTime = previousTime + (simulationTime - previousTime) * firstHit.fraction
+        const hitTime = from + (until - from) * firstHit.fraction
         this.pendingPredictedHits.set(projectileId, { targetId: firstHit.targetId, predictedAt: hitTime, clientDistance: firstHit.clientDistance })
         this.hiddenProjectiles.add(projectileId)
         this.objectVisibility.set(projectileId, 0)

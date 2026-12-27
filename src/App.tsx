@@ -83,13 +83,13 @@ export default function App() {
     }
 
     void requestAgentTick()
-    const timer = window.setInterval(() => void requestAgentTick(), 1_000)
+    const timer = window.setInterval(() => void requestAgentTick(), universe.career_level === 3 ? 1000 / 3 : 1_000)
     return () => {
       stopped = true
       currentController?.abort()
       window.clearInterval(timer)
     }
-  }, [isGame, universe?.active, universe?.career])
+  }, [isGame, universe?.active, universe?.career, universe?.career_level])
   if (isIntro) return <IntroPage />
   if (isDarkForestIntro) return <DarkForestIntroPage />
   if (isLogin) return <LoginPage />

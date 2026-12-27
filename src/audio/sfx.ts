@@ -1,8 +1,10 @@
 const clickSound = new Audio('/audio/select_007.ogg')
 const gunFireSound = new Audio('/audio/minimize_004.ogg')
+const messageSound = new Audio('/audio/message-notification.ogg')
 
 clickSound.volume = 0.35
 gunFireSound.volume = 0.45
+messageSound.volume = 0.35
 
 function play(sound: HTMLAudioElement, label: string) {
   sound.currentTime = 0
@@ -15,4 +17,8 @@ export function playUiClick() {
 
 export function playGunFire() {
   play(gunFireSound, 'gun fire')
+}
+
+export function playMessageNotification() {
+  play(messageSound, 'message notification')
 }
