@@ -17,6 +17,10 @@ export function CreateUniversePage({ embedded = false, onBack, onPreviewChange, 
   const [darkforest, setDarkforest] = useState(true)
   const [gunRange, setGunRange] = useState(Number.isFinite(defaultGunRange) ? defaultGunRange : 1000)
   const [radarRange, setRadarRange] = useState(Number.isFinite(defaultRadarRange) ? defaultRadarRange : 500)
+  const [gunPower, setGunPower] = useState(50)
+  const [shipLife, setShipLife] = useState(200)
+  const [starLife, setStarLife] = useState(500)
+  const [shipSpeed, setShipSpeed] = useState(100)
   const [status, setStatus] = useState<string | null>(null)
   const [creating, setCreating] = useState(false)
 
@@ -41,7 +45,7 @@ export function CreateUniversePage({ embedded = false, onBack, onPreviewChange, 
       const response = await fetch(`${apiUrl}/auth/universe/new`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ username, darkforest, options: { star_count: starCount, ship_count: shipCount, gun_range: gunRange, radar_radius: radarRange } }),
+        body: JSON.stringify({ username, darkforest, options: { star_count: starCount, ship_count: shipCount, gun_range: gunRange, radar_radius: radarRange, gun_power: gunPower, ship_life: shipLife, star_life: starLife, ship_orbit_velocity: shipSpeed } }),
       })
       const body = await response.json() as { ok?: boolean; error?: string; universe_id?: string }
       if (!response.ok || !body.ok || !body.universe_id) throw new Error(body.error ?? 'Universe creation failed.')
@@ -85,6 +89,10 @@ export function CreateUniversePage({ embedded = false, onBack, onPreviewChange, 
           <span>RADAR RANGE <small>STAR · SHIP HAS HALF RANGE</small></span>
           <input type="number" min="1" step="1" value={radarRange} onChange={(event) => setRadarRange(Number(event.target.value))} required />
         </label>
+        <label className="setup-row"><span>GUN POWER <small>DAMAGE PER HIT</small></span><input type="number" min="1" step="1" value={gunPower} onChange={event => setGunPower(Number(event.target.value))} required /></label>
+        <label className="setup-row"><span>SHIP LIFE</span><input type="number" min="1" step="1" value={shipLife} onChange={event => setShipLife(Number(event.target.value))} required /></label>
+        <label className="setup-row"><span>STAR LIFE</span><input type="number" min="1" step="1" value={starLife} onChange={event => setStarLife(Number(event.target.value))} required /></label>
+        <label className="setup-row"><span>SHIP SPEED <small>UNITS PER SECOND</small></span><input type="number" min="1" step="1" value={shipSpeed} onChange={event => setShipSpeed(Number(event.target.value))} required /></label>
         <button className="intro-mode" type="submit" disabled={creating}>{creating ? 'GENERATING…' : 'CREATE UNIVERSE'}</button>
         {status && <output className="login-status">{status}</output>}
     </form>

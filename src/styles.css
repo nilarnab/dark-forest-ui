@@ -52,7 +52,7 @@ body { background: #02050a; font-family: ui-monospace, SFMono-Regular, Menlo, mo
 .create-universe { border-style: dashed; }
 .saved-universes { display: grid; gap: 8px; padding-top: 12px; border-top: 1px solid rgba(77, 115, 140, .45); color: #79b8ff; font-size: 10px; letter-spacing: .12em; }
 .saved-universes small { color: #7691a1; font-size: 9px; }
-.setup-panel { gap: 12px; }
+.setup-panel { gap: 12px; max-height: calc(100dvh - 32px); overflow-y: auto; }
 .intro-page .setup-panel { transform: translateX(-15vw); }
 .setup-row { display: flex; align-items: center; justify-content: space-between; gap: 20px; min-height: 58px; padding: 12px; border: 1px solid #4d738c; background: rgba(6, 19, 30, .72); color: #a4c8dc; font-size: 10px; letter-spacing: .1em; transition: border-color .15s ease, background .15s ease, box-shadow .15s ease; }
 .setup-row:focus-within { border-color: #4dd987; background: rgba(10, 55, 36, .6); box-shadow: 0 0 18px rgba(77, 217, 135, .18); }
