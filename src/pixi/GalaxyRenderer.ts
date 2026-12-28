@@ -1332,8 +1332,10 @@ export class GalaxyRenderer {
       const previous = startPositions.get(projectileId) ?? current
       const endpoint = endPositions.get(projectileId) ?? current
       let firstHit: { targetId: string; fraction: number; clientDistance: number } | null = null
+      const shooterOwner = projectile.owner ?? this.predictionObjects[projectile.source_objectid ?? '']?.owner
       for (const [targetId, target] of Object.entries(this.predictionObjects)) {
         if (targetId === projectileId || targetId === projectile.source_objectid || target.sub_type === 'PROJECTILE') continue
+        if (shooterOwner && target.owner === shooterOwner) continue
         if (typeof target.life === 'number' && target.life <= 0) continue
         const targetPosition = endPositions.get(targetId)
         const targetPrevious = startPositions.get(targetId) ?? targetPosition
@@ -1390,8 +1392,10 @@ export class GalaxyRenderer {
 
   private detectLocalProjectilePreviewHit(projectileId: string, preview: LocalProjectilePreview, current: Position, simulationTime: number) {
     let firstHit: { targetId: string; fraction: number; clientDistance: number } | null = null
+    const shooterOwner = this.predictionObjects[projectileId]?.owner ?? this.predictionObjects[preview.sourceId]?.owner ?? this.ownerUsername
     for (const [targetId, target] of Object.entries(this.predictionObjects)) {
       if (targetId === projectileId || targetId === preview.sourceId || target.sub_type === 'PROJECTILE') continue
+      if (shooterOwner && target.owner === shooterOwner) continue
       const targetCurrent = this.objectTargets.get(targetId)
       if (!targetCurrent) continue
       const targetPrevious = this.lastObjectPositions.get(targetId) ?? targetCurrent
