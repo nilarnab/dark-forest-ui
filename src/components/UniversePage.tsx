@@ -175,12 +175,12 @@ export function UniversePage({ embedded = false, onBack, onCreateNew }: { embedd
     <span className="intro-kicker">DARK FOREST · CAREER</span>
     <h1>CAREER</h1>
     {Array.from({ length: completedCareerLevel }, (_, index) => (
-      <div key={index + 1} className="career-level complete"><span>LEVEL {index + 1}</span><strong>COMPLETE</strong>{index < 3 && <button className="career-replay" type="button" onClick={() => { playUiClick(); if (index === 0) goTo('/invite/level1?reset=1'); else void enterCareerLevel(index + 1) }}>REPLAY ›</button>}</div>
+      <div key={index + 1} className="career-level complete"><span>LEVEL {index + 1}</span><strong>COMPLETE</strong>{index < 4 && <button className="career-replay" type="button" onClick={() => { playUiClick(); if (index === 0) goTo('/invite/level1?reset=1'); else void enterCareerLevel(index + 1) }}>REPLAY ›</button>}</div>
     ))}
     {nextCareerLevel === 1 && <button className="intro-mode career-next glowing" type="button" onClick={() => { playUiClick(); goTo(careerUniverseId ? '/invite/level1?reset=1' : '/invite/level1') }}>LEVEL 1 · READY · JOIN</button>}
-    {nextCareerLevel >= 2 && nextCareerLevel <= 3 && <button className="intro-mode career-next glowing" type="button" onClick={() => void enterCareerLevel(nextCareerLevel)}>LEVEL {nextCareerLevel} · READY · JOIN</button>}
-    {nextCareerLevel > 3 && <button className="intro-mode career-next" type="button" disabled>LEVEL {nextCareerLevel} · COMING SOON</button>}
-    <small>{levelTwoStatus ?? (nextCareerLevel > 3 ? 'More career signals are being prepared.' : `Level ${nextCareerLevel} is your next career signal.`)}</small>
+    {nextCareerLevel >= 2 && nextCareerLevel <= 4 && <button className="intro-mode career-next glowing" type="button" onClick={() => void enterCareerLevel(nextCareerLevel)}>LEVEL {nextCareerLevel} · READY · JOIN</button>}
+    {nextCareerLevel > 4 && <button className="intro-mode career-next" type="button" disabled>LEVEL {nextCareerLevel} · COMING SOON</button>}
+    <small>{levelTwoStatus ?? (nextCareerLevel > 4 ? 'More career signals are being prepared.' : `Level ${nextCareerLevel} is your next career signal.`)}</small>
   </section>
   const content = <div className="universe-hub">{universeContent}{careerContent}</div>
   return embedded ? content : <main className="intro-page">{content}</main>

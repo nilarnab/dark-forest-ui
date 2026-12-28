@@ -23,6 +23,16 @@ const subtypeIconUrls: Record<string, string> = {
 // it alongside the backend `STAR_DEATH_BLAST_RADIUS` setting.
 const DEFAULT_STAR_DEATH_BLAST_RADIUS = Number(import.meta.env.VITE_STAR_DEATH_BLAST_RADIUS ?? 200)
 
+const mapThemes = {
+  default: { background: 0x02050a, gridTint: 0xffffff, starfieldTint: 0xffffff, radarOutline: 0 },
+  transfer: { background: 0x082318, gridTint: 0x9bff6e, starfieldTint: 0xa1ffbb, radarOutline: 1 },
+}
+
+function blendColor(from: number, to: number, amount: number) {
+  const channel = (shift: number) => Math.round(((from >> shift) & 255) * (1 - amount) + ((to >> shift) & 255) * amount)
+  return (channel(16) << 16) | (channel(8) << 8) | channel(0)
+}
+
 export class GalaxyRenderer {
   private app: Application
   private world = new Container()
@@ -101,6 +111,10 @@ export class GalaxyRenderer {
   private onPreviewRadiusChange: ((radius: number) => void) | null = null
   private aimSources: { id: string; range: number }[] = []
   private transferArrowSourceId: string | null = null
+  private transferSnapEnabled = false
+  private transferSelectedShipId: string | null = null
+  private transferSnapRings = new Graphics()
+  private themeProgress = 0
   private aimPointer: Position | null = null
   private hoveredStarId: string | null = null
 
@@ -131,10 +145,11 @@ export class GalaxyRenderer {
       // This is especially important while orbit-transfer mode is waiting for
       // a natural-object destination.
       if (event.target !== this.app.stage) return
-      this.onBlankClick(this.world.toLocal(event.global))
+      this.handleMapTap(this.world.toLocal(event.global))
     })
     this.starfield.addChild(this.makeStarfield())
-    this.world.addChild(this.starfield, this.grid, this.radarRanges, this.blastRanges, this.curves, this.objects, this.ownerIndicators, this.hitEffects, this.aimPreview, this.transferPreview, this.selections)
+    this.world.addChild(this.starfield, this.grid, this.radarRanges, this.blastRanges, this.curves, this.objects, this.ownerIndicators, this.hitEffects, this.aimPreview, this.transferPreview, this.selections, this.transferSnapRings)
+    this.transferSnapRings.eventMode = 'none'
     this.starHoverBlast.eventMode = 'none'
     this.blastRanges.addChild(this.starHoverBlast)
     // The aiming guide is display-only. It must never absorb a map click.
@@ -264,14 +279,65 @@ export class GalaxyRenderer {
 
   setAimPreview(sources: { id: string; range: number }[]) {
     this.aimSources = sources
-    if (!sources.length && !this.transferArrowSourceId) this.aimPointer = null
+    if (!sources.length && !this.transferArrowSourceId && !this.transferSnapEnabled) this.aimPointer = null
     this.drawAimPreview()
   }
 
   setTransferArrow(sourceId: string | null) {
     this.transferArrowSourceId = sourceId
-    if (!sourceId && !this.aimSources.length) this.aimPointer = null
+    if (!sourceId && !this.aimSources.length && !this.transferSnapEnabled) this.aimPointer = null
     this.drawAimPreview()
+  }
+
+  setTransferSnap(enabled: boolean, selectedShipId: string | null) {
+    this.transferSnapEnabled = enabled
+    this.transferSelectedShipId = enabled ? selectedShipId : null
+    if (!enabled) this.transferSnapRings.clear()
+  }
+
+  private transferCandidates() {
+    return Object.entries(this.predictionObjects).filter(([id, object]) => {
+      if (!this.visibleObjectIds.has(id) || (object.life ?? 1) <= 0) return false
+      return this.transferSelectedShipId ? object.type === 'NATURAL' : object.owner === this.ownerUsername && object.type === 'ARTIFICIAL' && object.sub_type !== 'PROJECTILE'
+    })
+  }
+
+  private nearestTransferCandidate(point: Position) {
+    let nearest: string | null = null
+    let best = Infinity
+    for (const [id] of this.transferCandidates()) {
+      const view = this.objectViews.get(id)
+      if (!view) continue
+      const distance = Math.hypot(view.x - point.x, view.y - point.y)
+      if (distance < best) { nearest = id; best = distance }
+    }
+    return nearest
+  }
+
+  private handleMapTap(point: Position, id?: string) {
+    if (this.transferSnapEnabled) {
+      const candidate = this.nearestTransferCandidate(point)
+      if (candidate) this.onObjectClick(candidate, point)
+      return
+    }
+    if (id) this.onObjectClick(id, point)
+    else this.onBlankClick(point)
+  }
+
+  private drawTransferSnap(now: number) {
+    this.transferSnapRings.clear()
+    if (!this.transferSnapEnabled) return
+    const pointer = this.aimPointer ? this.world.toLocal(this.aimPointer) : null
+    const nearest = pointer ? this.nearestTransferCandidate(pointer) : null
+    const zoom = this.world.scale.x
+    for (const [id] of this.transferCandidates()) {
+      const view = this.objectViews.get(id)
+      if (!view) continue
+      if (this.transferSelectedShipId && id !== nearest) continue
+      this.transferSnapRings.circle(view.x, view.y, 20 / zoom).stroke({ color: 0x70f0ab, width: (id === nearest ? 2.5 : 1) / zoom, alpha: id === nearest ? 1 : 0.32 })
+    }
+    const selected = this.transferSelectedShipId ? this.objectViews.get(this.transferSelectedShipId) : undefined
+    if (selected) this.transferSnapRings.circle(selected.x, selected.y, 22 / zoom).stroke({ color: 0x70f0ab, width: 2 / zoom, alpha: 0.55 + 0.4 * Math.sin(now / 400) })
   }
 
   launchLocalProjectile(id: string, sourceId: string, start: Position, rotation: number, speed: number, hitRadius: number, firedAt: number, range: number) {
@@ -530,7 +596,7 @@ export class GalaxyRenderer {
       })
       view.on('pointertap', (event) => {
         event.stopPropagation()
-        this.onObjectClick(id, this.world.toLocal(event.global))
+        this.handleMapTap(this.world.toLocal(event.global), id)
       })
       this.objects.addChild(view)
       this.objectViews.set(id, view)
@@ -771,6 +837,15 @@ export class GalaxyRenderer {
     const now = performance.now()
     const delta = this.lastFrameTime ? Math.min((now - this.lastFrameTime) / 1000, 0.1) : 0
     this.lastFrameTime = now
+    this.themeProgress = Math.max(0, Math.min(1, this.themeProgress + delta * (this.transferSnapEnabled ? 1 : -1)))
+    const mix = this.themeProgress
+    this.app.renderer.background.color = blendColor(mapThemes.default.background, mapThemes.transfer.background, mix)
+    this.grid.tint = blendColor(mapThemes.default.gridTint, mapThemes.transfer.gridTint, mix)
+    this.starfield.tint = blendColor(mapThemes.default.starfieldTint, mapThemes.transfer.starfieldTint, mix)
+    this.grid.alpha = 1 - 0.65 * mix
+    this.starfield.alpha = 1 - 0.7 * mix
+    this.radarRanges.alpha = 1 - mix
+    this.selections.alpha = 1 - mix
     const reconcilingPause = now < this.pauseReconciliationUntil
     const easing = 1 - Math.exp(-(reconcilingPause ? 6 : 18) * delta)
     const fade = Math.min(1, delta * 4)
@@ -923,7 +998,9 @@ export class GalaxyRenderer {
         : life < 0.25
           ? 0.5 + ((Math.sin(now / 220) + 1) / 2) * 0.5
           : 1
-      indicator.alpha = owner.alpha * pulse
+      const object = this.predictionObjects[id]
+      const enemyShip = object?.type === 'ARTIFICIAL' && object.sub_type !== 'PROJECTILE' && typeof object.owner === 'string' && object.owner !== this.ownerUsername
+      indicator.alpha = owner.alpha * pulse * (enemyShip ? 1 : 1 - mix)
     })
 
     this.hitEffectViews.forEach((effect, id) => {
@@ -953,6 +1030,7 @@ export class GalaxyRenderer {
       effect.view.alpha = 1
     })
 
+    const focusedTransferShip = this.transferSelectedShipId ?? (this.transferSnapEnabled && this.aimPointer ? this.nearestTransferCandidate(this.world.toLocal(this.aimPointer)) : null)
     this.curveViews.forEach((view, id) => {
       const target = this.curveTargets.get(id)
       const objectId = id.slice(0, id.indexOf(':'))
@@ -965,7 +1043,10 @@ export class GalaxyRenderer {
         this.curveStates.set(id, next)
         drawEllipse(view, next)
       }
-      view.alpha = visible
+      const selectedOrbit = objectId === focusedTransferShip
+      const object = this.predictionObjects[objectId]
+      const enemyShip = object?.type === 'ARTIFICIAL' && object.sub_type !== 'PROJECTILE' && typeof object.owner === 'string' && object.owner !== this.ownerUsername
+      view.alpha = visible * (selectedOrbit || enemyShip ? 1 : 1 - mix)
       if (!target && visible === 0) {
         view.destroy()
         this.curveViews.delete(id)
@@ -988,7 +1069,7 @@ export class GalaxyRenderer {
       const ownedRadar = Boolean(owner && this.predictionObjects[owner]?.owner === this.ownerUsername)
       const muted = Boolean(this.tutorialRadarMuted && ownedRadar && !enemyRadar)
       const highlighted = Boolean(this.tutorialRadarHighlighted && ownedRadar && !enemyRadar)
-      if (radius) drawRadarRange(view, radius, rippleProgress(id, now), enemyRadar, muted, highlighted)
+      if (radius) drawRadarRange(view, radius, rippleProgress(id, now), enemyRadar, muted, highlighted, mix)
     })
 
     this.blastViews.forEach((view, objectId) => {
@@ -1012,12 +1093,13 @@ export class GalaxyRenderer {
       const radius = typeof object.death_blast_radius === 'number' ? object.death_blast_radius : DEFAULT_STAR_DEATH_BLAST_RADIUS
       this.starHoverBlast.position.set(hoveredStar.x, hoveredStar.y)
       drawStarBlastRadius(this.starHoverBlast, Number.isFinite(radius) && radius > 0 ? radius : 200)
-      this.starHoverBlast.alpha = 1
+      this.starHoverBlast.alpha = 1 - mix
     } else {
       this.starHoverBlast.alpha = 0
     }
     this.drawTransferPreview()
     this.drawAimPreview()
+    this.drawTransferSnap(now)
 
     const ring = this.selectionRing
     const selected = this.selectedId ? this.objectViews.get(this.selectedId) : undefined
@@ -1165,7 +1247,7 @@ export class GalaxyRenderer {
   }
 
   private moveAimPreview = (event: FederatedPointerEvent) => {
-    if (!this.aimSources.length && !this.transferArrowSourceId) return
+    if (!this.aimSources.length && !this.transferArrowSourceId && !this.transferSnapEnabled) return
     this.aimPointer = { x: event.global.x, y: event.global.y }
     this.drawAimPreview()
   }
@@ -1176,14 +1258,16 @@ export class GalaxyRenderer {
     if (pointer && this.transferArrowSourceId) {
       const source = this.objectTargets.get(this.transferArrowSourceId)
       if (source) {
-        const dx = pointer.x - source.x, dy = pointer.y - source.y
+        const candidate = this.transferSnapEnabled ? this.nearestTransferCandidate(pointer) : null
+        const destination = (candidate ? this.objectViews.get(candidate)?.position : null) ?? pointer
+        const dx = destination.x - source.x, dy = destination.y - source.y
         const length = Math.hypot(dx, dy)
         if (length > 0.001) {
           const ux = dx / length, uy = dy / length
           const head = Math.min(length / 2, 14 / this.world.scale.x)
-          const x = pointer.x - ux * head, y = pointer.y - uy * head
-          this.aimPreview.moveTo(source.x, source.y).lineTo(pointer.x, pointer.y)
-            .moveTo(x - uy * head * 0.45, y + ux * head * 0.45).lineTo(pointer.x, pointer.y)
+          const x = destination.x - ux * head, y = destination.y - uy * head
+          this.aimPreview.moveTo(source.x, source.y).lineTo(destination.x, destination.y)
+            .moveTo(x - uy * head * 0.45, y + ux * head * 0.45).lineTo(destination.x, destination.y)
             .lineTo(x + uy * head * 0.45, y - ux * head * 0.45)
             .stroke({ color: 0x83c9ff, width: 1.5, alpha: 0.9, pixelLine: true })
         }
@@ -1686,7 +1770,7 @@ function drawEllipse(graphics: Graphics, curve: CurveState) {
   graphics.rotation = curve.rotation
 }
 
-function drawRadarRange(graphics: Graphics, radius: number, ripple: number, enemy = false, muted = false, highlighted = false) {
+function drawRadarRange(graphics: Graphics, radius: number, ripple: number, enemy = false, muted = false, highlighted = false, outlineMix = 0) {
   const color = muted ? 0x95a3ad : enemy ? 0xff5d5d : 0x42ff79
   const rippleColor = muted ? 0xe2e9ee : enemy ? 0xffaaa4 : 0x9cffb5
   // The tutorial radar callout should pulse deliberately rather than race:
@@ -1694,9 +1778,10 @@ function drawRadarRange(graphics: Graphics, radius: number, ripple: number, enem
   const highlightPulse = highlighted ? 0.55 + Math.abs(Math.sin(ripple * Math.PI * 3)) * 0.45 : 0
   graphics.clear()
     .circle(0, 0, radius)
-    .fill({ color, alpha: highlighted ? 0.1 + highlightPulse * 0.1 : 0.08 })
+    .fill({ color, alpha: (highlighted ? 0.1 + highlightPulse * 0.1 : 0.08) * (1 - outlineMix) })
     .circle(0, 0, radius * ripple)
-    .stroke({ color: rippleColor, width: highlighted ? 2 : 1, alpha: (1 - ripple) * (highlighted ? 1 : 0.7), pixelLine: true })
+    .stroke({ color: rippleColor, width: highlighted ? 2 : 1, alpha: (1 - ripple) * (highlighted ? 1 : 0.7) * (1 - outlineMix), pixelLine: true })
+  if (outlineMix > 0) graphics.circle(0, 0, radius).stroke({ color, width: 1, alpha: 0.48 * outlineMix, pixelLine: true })
 }
 
 function drawBlastRange(graphics: Graphics, radius: number, flicker: number) {

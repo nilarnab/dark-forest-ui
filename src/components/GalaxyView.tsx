@@ -12,7 +12,7 @@ import { cachedAuthToken, cachedPlayerId, cachedUsername } from '../session'
 type TransientMessage = {
   id: number
   text: string
-  tone: 'info' | 'correction' | 'verification'
+  tone: 'info' | 'correction' | 'verification' | 'alert'
   receivedAt: string
 }
 
@@ -44,6 +44,11 @@ export function GalaxyView({ musicControl }: { musicControl?: ReactNode }) {
   const localGunCooldownsRef = useRef<Record<string, number>>({})
   const [transientMessages, setTransientMessages] = useState<TransientMessage[]>([])
   const [messageHistory, setMessageHistory] = useState<TransientMessage[]>([])
+  const [redAlert, setRedAlert] = useState(false)
+  const redAlertTimer = useRef<number | null>(null)
+  const orbitIntruders = useRef(new Set<string>())
+  const discoveredEnemyStars = useRef(new Set<string>())
+  const livingShipsBefore = useRef(new Map<string, string>())
   const [clockPulse, setClockPulse] = useState(0)
   const [tutorialSaving, setTutorialSaving] = useState(false)
   const [tutorialRevealed, setTutorialRevealed] = useState(true)
@@ -55,6 +60,7 @@ export function GalaxyView({ musicControl }: { musicControl?: ReactNode }) {
   const messageTimers = useRef(new Map<number, number>())
   const narrativeTimers = useRef(new Set<number>())
   const levelTwoClusterAttackNotified = useRef<string | null>(null)
+  const searchWarningSent = useRef<string | null>(null)
   const starBlastTimers = useRef(new Map<string, number>())
   const starBlastRequests = useRef(new Set<string>())
   const seenStarBlastEvents = useRef(new Set<string>())
@@ -74,7 +80,7 @@ export function GalaxyView({ musicControl }: { musicControl?: ReactNode }) {
   const universeId = currentUniverseId()
   const currentUsername = cachedPlayerId()
   const levelOneCareer = universe?.career === true && universe.career_level === 1
-  const levelTwoCareer = universe?.career === true && universe.career_level === 2
+  const levelTwoCareer = universe?.career === true && (universe.career_level === 4 || (universe.career_level === 2 && Boolean(universe.career_state?.level_two_cluster_target_id)))
   const openingBriefing = universe?.career === true && universe.career_state?.opening_briefing?.completed !== true
     ? universe.career_state?.opening_briefing
     : null
@@ -106,6 +112,13 @@ export function GalaxyView({ musicControl }: { musicControl?: ReactNode }) {
   // The shared clock advances analytically between authoritative action and
   // outcome writes; no once-per-second Firebase time updates are required.
   const currentTime = estimatedUniverseTime(universe, clockPulse)
+  useEffect(() => {
+    const briefing = universe?.career_state?.opening_briefing
+    if (universe?.career !== true || universe.career_level !== 2 || levelTwoCareer || universe.active !== true || !briefing?.completed || searchWarningSent.current === universeId) return
+    if (currentTime < (briefing.completed_at ?? 0) + 3) return
+    searchWarningSent.current = universeId
+    addTransientMessage('Careful while exploring. There might be defences set by the enemy.')
+  }, [universe, currentTime, universeId, levelTwoCareer])
   const enemyContactExpectedAt = universe?.career_state?.enemy_contact_expected_at
   const enemyContactProgressStartsAt = universe?.career_state?.enemy_contact_progress_starts_at
   const enemyContactProgress = levelOneCareer && tutorialStep === 6 && enemyContactStep === null &&
@@ -179,7 +192,7 @@ export function GalaxyView({ musicControl }: { musicControl?: ReactNode }) {
         if (current.combatTutorialStep === 2) {
           if (id === current.enemyStarId && current.selectedObject?.type === 'ARTIFICIAL') {
             setTransferTargetId(id)
-            setTransferRadius(suggestRadius(current.selectedObject, clicked, id))
+            setTransferRadius(suggestRadius(current.selectedObject, clicked, id, current.objects, current.currentTime, current.selectedObjectId))
             setTransferStatus(null)
             void runTutorialAction('combat_star')
           }
@@ -205,7 +218,7 @@ export function GalaxyView({ musicControl }: { musicControl?: ReactNode }) {
             return
           }
           setTransferTargetId(id)
-          setTransferRadius(suggestRadius(current.selectedObject, clicked, id))
+          setTransferRadius(suggestRadius(current.selectedObject, clicked, id, current.objects, current.currentTime, current.selectedObjectId))
           setTransferStatus(null)
           return
         }
@@ -304,6 +317,49 @@ export function GalaxyView({ musicControl }: { musicControl?: ReactNode }) {
     const timer = window.setInterval(() => setClockPulse((value) => value + 1), 250)
     return () => window.clearInterval(timer)
   }, [universe?.active])
+
+  useEffect(() => {
+    orbitIntruders.current.clear()
+    discoveredEnemyStars.current.clear()
+    livingShipsBefore.current.clear()
+    setRedAlert(false)
+    return () => { if (redAlertTimer.current !== null) window.clearTimeout(redAlertTimer.current) }
+  }, [universeId, currentUsername])
+
+  useEffect(() => {
+    if (!universe?.objects || !currentUsername) return
+    const living = new Map<string, string>()
+    for (const [id, object] of Object.entries(universe.objects)) {
+      if (object.type === 'ARTIFICIAL' && object.sub_type !== 'PROJECTILE' && object.owner && (object.life ?? 1) > 0) living.set(id, object.owner)
+    }
+    for (const [id, owner] of livingShipsBefore.current) {
+      if (!living.has(id)) addTransientMessage(owner === currentUsername ? 'RED ALERT: One of your ships has been destroyed' : 'RED ALERT: An enemy ship has been destroyed', 'alert')
+    }
+    livingShipsBefore.current = living
+  }, [universe?.objects, currentUsername, universeId])
+
+  useEffect(() => {
+    if (!currentUsername || universe?.active !== true) return
+    const homeStars = new Set(Object.entries(objects).filter(([, object]) => object.type === 'NATURAL' && object.owner === currentUsername).map(([id]) => id))
+    const intruders = new Set<string>()
+    for (const [id, object] of Object.entries(objects)) {
+      if (!object.owner || object.owner === currentUsername || (object.life ?? 1) <= 0) continue
+      if (object.type === 'NATURAL' && detectedObjectIds.has(id) && !discoveredEnemyStars.current.has(id)) {
+        discoveredEnemyStars.current.add(id)
+        addTransientMessage('Discovered enemy home star')
+      }
+      if (object.type !== 'ARTIFICIAL' || object.sub_type === 'PROJECTILE') continue
+      const orbit = curveList(object.curves).find(curve => curve.motion_type === 'ORBIT' && (curve.active === true || curve.valid_from !== undefined) && (curve.valid_from ?? -Infinity) <= currentTime && (curve.valid_till === undefined || curve.valid_till === -1 || currentTime < curve.valid_till))
+      if (!orbit?.focus1 || !homeStars.has(orbit.focus1)) continue
+      intruders.add(id)
+      if (orbitIntruders.current.has(id)) continue
+      addTransientMessage('RED ALERT: A new enemy ship has entered in home star orbit', 'alert')
+      setRedAlert(true)
+      if (redAlertTimer.current !== null) window.clearTimeout(redAlertTimer.current)
+      redAlertTimer.current = window.setTimeout(() => { setRedAlert(false); redAlertTimer.current = null }, 2200)
+    }
+    orbitIntruders.current = intruders
+  }, [universe, objects, currentUsername, currentTime, detectedObjectIds])
 
   useEffect(() => {
     const delay = 0
@@ -546,6 +602,9 @@ export function GalaxyView({ musicControl }: { musicControl?: ReactNode }) {
   useEffect(() => {
     renderer.current?.setTransferArrow(orbitTransferMode && controlsSelectedObject && !maneuverBlocked ? selectedObjectId : null)
   }, [orbitTransferMode, controlsSelectedObject, maneuverBlocked, selectedObjectId])
+  useEffect(() => {
+    renderer.current?.setTransferSnap(orbitTransferMode && !tutorialActive, controlsSelectedObject && selectedObject?.type === 'ARTIFICIAL' ? selectedObjectId : null)
+  }, [orbitTransferMode, tutorialActive, controlsSelectedObject, selectedObject?.type, selectedObjectId])
   useEffect(() => {
     const sources = (fleetAimMode || aimingGunId && controlsSelectedObject) && !orbitTransferMode
       ? fleetGuns(objects, currentUsername).map(({ objectId, range }) => ({ id: objectId, range })) : []
@@ -826,7 +885,7 @@ export function GalaxyView({ musicControl }: { musicControl?: ReactNode }) {
         renderer.current?.flashHit(firstId, 0xff5d5d)
         renderer.current?.flashHit(secondId, 0xff5d5d)
       } else if (body.reason) {
-        addTransientMessage(`COLLISION REJECTED · ${body.reason}`, 'correction')
+        console.debug('Collision rejected:', body.reason)
       }
     } catch {
       addTransientMessage('COLLISION VERIFICATION · RETRYING', 'verification')
@@ -867,8 +926,9 @@ export function GalaxyView({ musicControl }: { musicControl?: ReactNode }) {
   }
 
   return (
-    <div className={`galaxy-shell${tutorialActive ? ' tutorial-active' : ''}${combatTutorialActive ? ' combat-tutorial' : ''}${combatTutorialStep === 2 ? ' combat-target-lock' : ''}${tutorialMapColorVisible ? ' tutorial-map-color-visible' : ''}${matchPaused ? ' match-paused' : ''}`}>
+    <div data-mode-theme={redAlert ? 'alert' : orbitTransferMode ? 'transfer' : 'default'} className={`galaxy-shell${tutorialActive ? ' tutorial-active' : ''}${combatTutorialActive ? ' combat-tutorial' : ''}${combatTutorialStep === 2 ? ' combat-target-lock' : ''}${tutorialMapColorVisible ? ' tutorial-map-color-visible' : ''}${matchPaused ? ' match-paused' : ''}`}>
       <div ref={host} className="galaxy-view" aria-label="Galaxy map" />
+      <div className={`intrusion-alert-overlay${redAlert ? ' active' : ''}`} aria-hidden="true" />
       {combatTutorialStep === 4 && <div
         className="tutorial-wait-lock"
         aria-label="Tutorial transfer in progress"
@@ -1240,12 +1300,39 @@ function estimatedUniverseTime(universe: RootState['universe']['universe'], _clo
   return base + Math.max(0, (Date.now() - anchor) / 1000)
 }
 
-function suggestRadius(source: UniverseObject, target: UniverseObject, targetId: string) {
-  const sourcePosition = positionOf(source)
+function suggestRadius(source: UniverseObject, target: UniverseObject, targetId: string, objects: Record<string, UniverseObject>, time: number, sourceId: string | null) {
+  const sourcePosition = (sourceId ? predictPositions(objects, time).get(sourceId) : undefined) ?? positionOf(source)
   const targetPosition = positionOf(target)
   if (!sourcePosition || !targetPosition) return 100
   const distance = Math.hypot(sourcePosition.x - targetPosition.x, sourcePosition.y - targetPosition.y)
-  return distinctTransferRadius(Math.max(150, distance * 0.2), source, targetId)
+  const preferred = distinctTransferRadius(Math.max(150, distance * 0.2), source, targetId)
+  const blocked: [number, number][] = []
+  for (const [id, object] of Object.entries(objects)) {
+    const clearance = Math.max(2, source.border_radius ?? 0, source.hit_radius ?? 0, object.border_radius ?? 0, object.hit_radius ?? 0) + 10
+    if (object.type === 'NATURAL') {
+      const p = positionOf(object)
+      if (p) {
+        const d = Math.hypot(p.x - targetPosition.x, p.y - targetPosition.y)
+        blocked.push([Math.max(0, d - clearance), d + clearance])
+      }
+    }
+    if (object.type !== 'ARTIFICIAL' || object.sub_type === 'PROJECTILE' || (object.life ?? 1) <= 0) continue
+    for (const curve of curveList(object.curves)) {
+      if (curve.motion_type !== 'ORBIT' || curve.eccentricity !== 0 || !curve.focus1 || typeof curve.major_axis !== 'number' || (curve.valid_till !== undefined && curve.valid_till !== -1 && curve.valid_till <= time)) continue
+      if (curve.active === false && curve.valid_from === undefined) continue
+      const focus = positionOf(objects[curve.focus1] ?? {})
+      if (!focus) continue
+      const d = Math.hypot(focus.x - targetPosition.x, focus.y - targetPosition.y)
+      if (id === sourceId && curve.focus1 !== targetId) continue
+      blocked.push([Math.max(0, Math.abs(d - curve.major_axis) - clearance), d + curve.major_axis + clearance])
+    }
+  }
+  // The forbidden intervals contain every radius that intersects a known
+  // circular orbit or passes within a star's clearance. Pick the closest
+  // available radius on either side of the preferred value.
+  const candidates = [Math.max(20, preferred), 20, ...blocked.flatMap(([low, high]) => [Math.floor(low - 1), Math.ceil(high + 1)])]
+    .filter(radius => radius >= 20 && blocked.every(([low, high]) => radius < low || radius > high))
+  return candidates.sort((a, b) => Math.abs(a - preferred) - Math.abs(b - preferred))[0] ?? preferred
 }
 
 function distinctTransferRadius(radius: number, ship: UniverseObject | undefined, targetId: string | null) {

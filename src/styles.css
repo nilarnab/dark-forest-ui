@@ -65,6 +65,18 @@ body { background: #02050a; font-family: ui-monospace, SFMono-Regular, Menlo, mo
 @media (max-width: 760px) { .universe-hub { grid-template-columns: 1fr; width: min(420px, calc(100vw - 48px)); } }
 .static-row { border-color: #2b5268; }
 .galaxy-shell { position: relative; width: 100%; height: 100%; }
+.galaxy-shell { --mode-surface: rgba(4, 15, 25, .92); --mode-panel: rgba(8, 27, 39, .7); --mode-border: #355b73; --mode-accent: #79b8ff; --mode-text: #b9d4e5; --mode-button: #0a1d2c; }
+.galaxy-shell[data-mode-theme="transfer"] { --mode-surface: rgba(4, 25, 18, .92); --mode-panel: rgba(8, 39, 26, .7); --mode-border: #45866a; --mode-accent: #70f0ab; --mode-text: #b9e5cd; --mode-button: #0a2c20; }
+.galaxy-shell[data-mode-theme="alert"] { --mode-surface: rgba(38, 5, 9, .94); --mode-panel: rgba(65, 10, 16, .8); --mode-border: #ba424c; --mode-accent: #ff777c; --mode-text: #ffd2d2; --mode-button: #40121a; }
+.intrusion-alert-overlay { position: absolute; inset: 0; pointer-events: none; z-index: 2; opacity: 0; background: radial-gradient(ellipse at center, rgba(180, 15, 20, .12), rgba(255, 20, 35, .26)); box-shadow: inset 0 0 100px rgba(255, 30, 45, .65); transition: opacity 1s ease; }
+.intrusion-alert-overlay.active { opacity: 1; transition-duration: 1s; }
+.message-history-entry.alert, .transient-message.alert { border-color: #ff5d5d; background: rgba(65, 8, 15, .95); color: #ffd2d2; }
+.message-history-entry.alert { animation: red-alert-glow 1.4s ease-out; }
+@keyframes red-alert-glow { from { box-shadow: 0 0 18px #ff4545; } to { box-shadow: none; } }
+.galaxy-shell .game-sidebar { background-color: var(--mode-surface); border-color: var(--mode-border); color: var(--mode-text); transition: background-color 1s ease, border-color 1s ease, color 1s ease; }
+.galaxy-shell .sidebar-title { color: var(--mode-accent); transition: color 1s ease; }
+.galaxy-shell .player-card:not(.defeated):not(.offline), .galaxy-shell .match-control, .galaxy-shell .music-player, .galaxy-shell .object-status, .galaxy-shell .message-history-entry.info { background-color: var(--mode-panel); border-color: var(--mode-border); transition: background-color 1s ease, border-color 1s ease, color 1s ease; }
+.galaxy-shell .zoom-controls button, .galaxy-shell .music-player button, .galaxy-shell .combat-mode-toolbar button:not([aria-pressed="true"]) { border-color: var(--mode-border); background-color: var(--mode-button); color: var(--mode-text); transition: background-color 1s ease, border-color 1s ease, color 1s ease; }
 .galaxy-view { width: 100%; height: 100%; }
 .galaxy-view canvas { display: block; width: 100%; height: 100%; cursor: grab; }
 .galaxy-view canvas:active { cursor: grabbing; }
@@ -127,7 +139,7 @@ body { background: #02050a; font-family: ui-monospace, SFMono-Regular, Menlo, mo
 .aim-cancel-overlay { position: fixed; z-index: 6; top: 18px; left: 50%; display: grid; gap: 5px; place-items: center; transform: translateX(-50%); border: 0; background: transparent; color: #bfffd6; font: 10px ui-monospace, SFMono-Regular, Menlo, monospace; letter-spacing: .1em; cursor: pointer; }.aim-cancel-overlay b { display: grid; width: 38px; height: 38px; place-items: center; border: 1px solid #70f0ab; border-radius: 50%; background: rgba(10, 85, 50, .48); color: #e3ffed; font: 28px/1 sans-serif; font-weight: 300; }.aim-cancel-overlay:hover b { background: rgba(24, 140, 79, .7); box-shadow: 0 0 18px rgba(77, 217, 135, .4); }
 .transfer-choice-overlay { position: fixed; z-index: 6; top: 31px; left: 50%; max-width: min(440px, calc(100vw - 48px)); transform: translateX(-50%); padding: 10px 14px; border: 1px solid #70f0ab; background: rgba(5, 35, 24, .8); color: #d9ffe9; font: 10px ui-monospace, SFMono-Regular, Menlo, monospace; letter-spacing: .1em; line-height: 1.45; text-align: center; pointer-events: none; }
 .tutorial-wait-lock { position: fixed; z-index: 20; inset: 0; width: 100%; height: 100%; margin: 0; padding: 0; background: transparent; cursor: wait; }
-.galaxy-shell > :not(.tutorial-guide):not(.tutorial-pointer) { transition: filter 1s ease; }
+.galaxy-shell > :not(.tutorial-guide):not(.tutorial-pointer) { transition: filter 1s ease, opacity 1s ease, background-color 1s ease, border-color 1s ease, color 1s ease; }
 .galaxy-shell.match-paused .galaxy-view, .galaxy-shell.match-paused .game-sidebar-right, .galaxy-shell.match-paused .game-sidebar-left > :not(.match-control):not(.sidebar-collapse) { filter: grayscale(1) brightness(.52); pointer-events: none; }
 .galaxy-shell.match-paused .game-sidebar-left, .galaxy-shell.match-paused .game-sidebar-right, .galaxy-shell.match-paused .galaxy-view { transition: filter 1s ease; }
 .galaxy-shell.tutorial-active > :not(.tutorial-guide):not(.tutorial-pointer) { filter: grayscale(1) brightness(.52); pointer-events: none; }
