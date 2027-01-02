@@ -3,17 +3,20 @@ import type { Curve } from '../types/universe'
 const engineUrl = '/audio/ElevenLabs_Massive_rocket_launching_with_continuous_flame_thrust,_aggressive_sustained_fire_roar,_intense_propu.mp3'
 
 // Short ignition and insertion pulses, with no sustained thrust in cruise.
-export function engineBurnStrength(curves: Curve[], time: number) {
-  let strength = 0
+export function engineBurnPhases(curves: Curve[], time: number) {
+  let departure = 0
+  let arrival = 0
   for (const curve of curves) {
     if (curve.active === false || !['TRANSFER', 'HOHMANN_TRANSFER', 'INTERSTELLAR_ELLIPSE'].includes(curve.motion_type ?? '') || curve.valid_from === undefined || curve.valid_till === undefined || curve.valid_till <= curve.valid_from) continue
-    const duration = Math.min(3, (curve.valid_till - curve.valid_from) / 2)
-    for (const start of [curve.valid_from, curve.valid_till - duration / 2]) {
+    const duration = curve.speed_ramp_seconds ?? Math.min(3, (curve.valid_till - curve.valid_from) / 2)
+    const pulse = (start: number) => {
       const progress = (time - start) / duration
-      if (progress >= 0 && progress <= 1) strength = Math.max(strength, Math.sin(Math.PI * progress) ** 2)
+      return progress >= 0 && progress <= 1 ? Math.sin(Math.PI * progress) ** 2 : 0
     }
+    departure = Math.max(departure, pulse(curve.valid_from))
+    arrival = Math.max(arrival, pulse(curve.valid_till - duration))
   }
-  return strength
+  return { departure, arrival }
 }
 
 export class EngineBurnAudio {

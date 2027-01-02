@@ -1,7 +1,7 @@
 import { Application, Assets, Circle, Container, FederatedPointerEvent, Graphics, Sprite, Text, Texture } from 'pixi.js'
 import type { Curve, Universe, UniverseObject } from '../types/universe'
 import { predictPositions } from './prediction'
-import { EngineBurnAudio, engineBurnStrength } from '../audio/engineBurn'
+import { EngineBurnAudio, engineBurnPhases } from '../audio/engineBurn'
 import { STAR_DEATH_WAVE_DURATIONS, STAR_DEATH_WAVE_RADII, STAR_DEATH_WAVE_STARTS } from '../animations/starDeath'
 
 type Position = { x: number; y: number }
@@ -102,12 +102,14 @@ export class GalaxyRenderer {
   private localSimulationTime = 0
   private localSimulationUpdatedAt = 0
   private simulationPaused = true
+  private matchEnded = false
   private pauseReconciliationUntil = 0
   private tutorialRadarMuted = false
   private tutorialRadarHighlighted = false
   private dragStart = { x: 0, y: 0, worldX: 0, worldY: 0 }
   private previewTargetId: string | null = null
   private previewRadius = 0
+  private previewUnsafe = false
   private previewDragging = false
   private onPreviewRadiusChange: ((radius: number) => void) | null = null
   private aimSources: { id: string; range: number }[] = []
@@ -180,6 +182,7 @@ export class GalaxyRenderer {
   }
 
   render(universe: Universe | null, selectedId: string | null) {
+    if (this.matchEnded) return
     let incomingTime: number | null = null
     if (universe !== this.predictionUniverse) {
       const receivedAt = performance.now()
@@ -279,6 +282,15 @@ export class GalaxyRenderer {
     return this.localSimulationUpdatedAt ? this.currentSimulationTime(performance.now()) : 0
   }
 
+  endMatch() {
+    if (this.matchEnded) return
+    this.localSimulationTime = this.currentSimulationTime(performance.now())
+    this.simulationPaused = true
+    this.matchEnded = true
+    this.engineAudio?.dispose()
+    this.app.stage.eventMode = 'none'
+  }
+
   getObjectPosition(id: string): Position | null {
     const position = this.objectTargets.get(id)
     return position ? { ...position } : null
@@ -295,9 +307,10 @@ export class GalaxyRenderer {
     this.radioMode = enabled
   }
 
-  setTransferPreview(targetId: string | null, radius: number, onRadiusChange?: (radius: number) => void) {
+  setTransferPreview(targetId: string | null, radius: number, onRadiusChange?: (radius: number) => void, unsafe = false) {
     this.previewTargetId = targetId
     this.previewRadius = radius
+    this.previewUnsafe = unsafe
     this.onPreviewRadiusChange = onRadiusChange ?? null
     this.drawTransferPreview()
   }
@@ -878,6 +891,7 @@ export class GalaxyRenderer {
   }
 
   private animate = () => {
+    if (this.matchEnded) return
     const now = performance.now()
     const delta = this.lastFrameTime ? Math.min((now - this.lastFrameTime) / 1000, 0.1) : 0
     this.lastFrameTime = now
@@ -980,8 +994,8 @@ export class GalaxyRenderer {
           if (Math.hypot(dx, dy) > 0.0001) icon.rotation = Math.atan2(dy, dx) + Math.PI / 4
         }
         let flame = view.getChildByLabel('satellite-exhaust') as Graphics | null
-        const burn = engineBurnStrength(curveEntries(object.curves).map(([, curve]) => curve), simulationTime)
-        if (object.owner === this.ownerUsername && !this.simulationPaused && !this.radioMode) engineStrength = Math.max(engineStrength, burn)
+        const { departure: burn, arrival } = engineBurnPhases(curveEntries(object.curves).map(([, curve]) => curve), simulationTime)
+        if (object.owner === this.ownerUsername && !this.simulationPaused && !this.radioMode) engineStrength = Math.max(engineStrength, burn, arrival)
         if (burn > .001 && icon && !this.radioMode) {
           const angle = icon.rotation + Math.PI / 4
           if (!flame) {
@@ -997,6 +1011,25 @@ export class GalaxyRenderer {
             .moveTo(-2, 6).quadraticCurveTo(-3, 6 + length * .2, 0, 6 + length * .72).quadraticCurveTo(3, 6 + length * .2, 2, 6).closePath().fill({ color: 0x70eaff })
             .moveTo(-1, 6).lineTo(0, 6 + length * .4).lineTo(1, 6).closePath().fill({ color: 0xeaffff })
         } else if (flame) flame.visible = false
+        let rcs = view.getChildByLabel('satellite-rcs') as Graphics | null
+        if (arrival > .001 && icon && !this.radioMode) {
+          if (!rcs) {
+            rcs = new Graphics({ label: 'satellite-rcs' })
+            view.addChild(rcs)
+          }
+          rcs.visible = true
+          rcs.rotation = icon.rotation + Math.PI / 4
+          rcs.alpha = Math.sqrt(arrival)
+          rcs.clear()
+          const length = [19, 16, 22, 15, 20, 17][Math.floor(now / 53) % 6] * arrival * 1.5
+          for (const side of [-1, 1]) {
+            const x = side * 2.8
+            const y = -.35
+            const tip = x + side * length * .21
+            rcs.moveTo(x - .65, y).quadraticCurveTo(x - .9, y - length * .35, tip, y - length).quadraticCurveTo(x + .9, y - length * .35, x + .65, y).closePath().fill({ color: 0xffffff, alpha: .35 })
+              .moveTo(x - .4, y).quadraticCurveTo(x - .5, y - length * .25, x + side * length * .13, y - length * .62).quadraticCurveTo(x + .5, y - length * .25, x + .4, y).closePath().fill({ color: 0xffffff, alpha: .9 })
+          }
+        } else if (rcs) rcs.visible = false
       }
       if (!target && visible === 0) {
         view.destroy()
@@ -1561,9 +1594,22 @@ export class GalaxyRenderer {
       this.transferPreview.moveTo(Math.cos(start) * this.previewRadius, Math.sin(start) * this.previewRadius)
         .lineTo(Math.cos(end) * this.previewRadius, Math.sin(end) * this.previewRadius)
     }
-    this.transferPreview.stroke({ color: 0x70f0ab, width: 2, alpha: 0.9, pixelLine: true })
-      .circle(this.previewRadius, 0, Math.max(3 / this.world.scale.x, 1))
-      .fill({ color: 0xb3ffd1, alpha: 0.95 })
+    const rimColor = this.previewUnsafe ? 0xff5d5d : 0x70f0ab
+    const handleColor = this.previewUnsafe ? 0xffb3b3 : 0xb3ffd1
+    this.transferPreview.stroke({ color: rimColor, width: 2, alpha: 0.9, pixelLine: true })
+    // Keep the resize affordance legible at every map zoom.
+    const unit = 1 / this.world.scale.x
+    const x = this.previewRadius
+    const half = 12 * unit
+    const head = 5 * unit
+    this.transferPreview.roundRect(x - half - 3 * unit, -8 * unit, 2 * half + 6 * unit, 16 * unit, 4 * unit)
+      .fill({ color: this.previewUnsafe ? 0x360c0c : 0x08291c, alpha: 0.95 })
+      .moveTo(x - half, 0).lineTo(x + half, 0)
+      .moveTo(x - half + head, -head).lineTo(x - half, 0).lineTo(x - half + head, head)
+      .moveTo(x + half - head, -head).lineTo(x + half, 0).lineTo(x + half - head, head)
+      .stroke({ color: handleColor, width: 2 * unit, alpha: 1, cap: 'round', join: 'round' })
+      .circle(x, 0, 3 * unit)
+      .fill({ color: handleColor, alpha: 0.95 })
     // A full circular hit area blocks all objects inside the planned orbit,
     // especially when zoomed out. Only the visible rim is draggable.
     const hitTolerance = Math.max(18 / this.world.scale.x, this.previewRadius * 0.08)

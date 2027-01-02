@@ -22,7 +22,9 @@
 .asset-ship-preview { position: relative; width: min(55vw, 55vh, 420px); aspect-ratio: 1; transform: translate(12%, -12%); }
 .asset-ship-body { position: relative; display: block; width: 100%; height: auto; }
 .asset-ship-exhaust { position: absolute; width: 26.6667%; height: 66.6667%; left: 50%; top: 50%; transform-origin: 50% 0; transform: translate(-50%, 0) rotate(45deg) translateY(35%); pointer-events: none; }
-.asset-jet-toggle { position: absolute; bottom: 30px; padding: 12px 24px; background: #0a1d2c; color: #dceeff; border: 1px solid #4d738c; font: inherit; cursor: pointer; }
+.asset-ship-rcs { position: absolute; top: -50%; left: -50%; width: 200%; height: 200%; max-width: none; pointer-events: none; }
+.asset-jet-controls { position: absolute; bottom: 30px; display: flex; gap: 12px; }
+.asset-jet-toggle { padding: 12px 24px; background: #0a1d2c; color: #dceeff; border: 1px solid #4d738c; font: inherit; cursor: pointer; }
 .asset-jet-toggle[aria-pressed="true"] { color: #70f0ab; border-color: #70f0ab; }
 .asset-preview-tabs { position: absolute; top: 24px; display: flex; gap: 12px; z-index: 1; }
 .asset-preview-tabs button { padding: 10px 20px; background: #0a1d2c; color: #9ebfd5; border: 1px solid #4d738c; font: inherit; cursor: pointer; }
@@ -147,6 +149,8 @@ body { background: #02050a; font-family: ui-monospace, SFMono-Regular, Menlo, mo
 .galaxy-view canvas:active { cursor: grabbing; }
 .game-sidebar { position: fixed; z-index: 3; top: 16px; bottom: 16px; width: 250px; display: grid; align-content: start; gap: 10px; padding: 14px; overflow: auto; border: 1px solid #355b73; background: rgba(4, 15, 25, .92); color: #b9d4e5; font: 10px ui-monospace, SFMono-Regular, Menlo, monospace; letter-spacing: .05em; }
 .game-sidebar-left { left: 16px; }
+.game-sidebar-left { width: 275px; max-width: calc(100vw - 32px); grid-template-columns: minmax(0, 1fr); overflow-x: hidden; overflow-y: auto; }
+.game-sidebar-left > * { min-width: 0; }
 .game-sidebar-right { right: 16px; padding-top: 190px; }
 .sidebar-title { color: #79b8ff; font-size: 10px; letter-spacing: .14em; }
 .match-control { display: grid; gap: 8px; padding: 10px; border: 1px solid #31576c; background: rgba(8, 27, 39, .7); }
@@ -161,6 +165,10 @@ body { background: #02050a; font-family: ui-monospace, SFMono-Regular, Menlo, mo
 .player-card.offline { border-color: #31576c; background: rgba(8, 20, 31, .7); color: #7f9aad; }.player-card.offline small { color: #6f90a3; }.player-card.offline .status-bar b { background: #47718f; }
 .player-card.defeated { border-color: #a63f48; background: rgba(48, 10, 15, .72); }
 .player-card strong { color: #e5f5ff; font-size: 11px; }.player-card small { color: #70f0ab; font-size: 8px; }.player-card:not(.defeated) small:not(:first-child) { color: #7f9aad; }
+.player-card { min-width: 0; grid-template-columns: minmax(0, 1fr); }
+.player-card-heading { display: flex; align-items: baseline; gap: 6px; min-width: 0; }
+.player-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.player-card-heading small { flex-shrink: 0; white-space: nowrap; }
 .status-bar { display: grid; grid-template-columns: 58px 1fr 28px; gap: 6px; align-items: center; color: #91b9d0; font-size: 8px; }.status-bar i { height: 5px; overflow: hidden; background: #172a36; }.status-bar b { display: block; height: 100%; background: #4dd987; }.player-card.defeated .status-bar b { background: #ff5d5d; }.status-bar output { color: #dceeff; text-align: right; }
 .ship-count { display: flex; justify-content: space-between; color: #91b9d0; font-size: 8px; }.ship-count b { color: #dceeff; font-weight: 500; }
 @media (max-width: 640px) { .game-sidebar { width: 190px; transform: translateX(-205px); transition: transform .2s; }.game-sidebar-right { right: auto; left: 0; transform: translateX(-205px); }.game-sidebar-left:hover, .game-sidebar-right:hover { transform: translateX(0); } }
@@ -238,6 +246,8 @@ body { background: #02050a; font-family: ui-monospace, SFMono-Regular, Menlo, mo
 @keyframes transient-message-fade { 0%, 82% { opacity: 1; } 100% { opacity: 0; } }
 @keyframes terminal-darkening { to { background: rgba(0, 0, 0, .92); } }
 @keyframes terminal-panel-in { to { opacity: 1; transform: scale(1); } }
+.terminal-overlay { animation-duration: .65s; }
+.terminal-overlay > div { animation-duration: .35s; animation-delay: 0s; }
 @keyframes tutorial-pointer-pulse { 50% { opacity: .68; transform: scale(1.22); } }
 @keyframes match-start-glow { 50% { background: #12613d; box-shadow: 0 0 18px rgba(77, 217, 135, .64); } }
 .mode-row { display: grid; gap: 8px; padding: 12px 0; border: 0; margin: 0; min-width: 0; }
@@ -255,10 +265,15 @@ body { background: #02050a; font-family: ui-monospace, SFMono-Regular, Menlo, mo
 .galaxy-shell.tutorial-active > .radio-tutorial-toolbar { filter: none; }
 .galaxy-shell.tutorial-active > .radio-tutorial-toolbar button { pointer-events: none; opacity: .45; }
 .galaxy-shell.tutorial-active > .radio-tutorial-toolbar .radio-mode-button { pointer-events: auto; opacity: 1; }
+.galaxy-shell.tutorial-active > .transfer-tutorial-toolbar { filter: none; }
+.galaxy-shell.tutorial-active > .transfer-tutorial-toolbar button { pointer-events: none; opacity: .45; }
+.galaxy-shell.tutorial-active > .transfer-tutorial-toolbar .transfer-mode-button:not(:disabled) { pointer-events: auto; opacity: 1; }
+.galaxy-shell.tutorial-active.combat-target-lock > .floating-transfer-send { pointer-events: auto; filter: none; }
 .combat-mode-toolbar ~ .transfer-choice-overlay { top: 58px; }
 .floating-transfer-send { position: fixed; z-index: 8; transform: translateX(-50%); visibility: hidden; background: rgba(10, 85, 50, .72); border-color: #70f0ab; color: #d9ffe9; box-shadow: 0 0 12px rgba(77, 217, 135, .24); }
 .floating-transfer-send:hover { background: rgba(20, 130, 70, .9); }
-.message-history-entry { animation: message-arrival-glow 1.4s ease-out; }
+.floating-transfer-send:disabled, .transfer-send:disabled { color: #ffc0c0; border-color: #ff5d5d; background: rgba(76, 15, 20, .9); cursor: not-allowed; box-shadow: none; }
+.message-history-entry { font-size: 10px; animation: message-arrival-glow 1.4s ease-out; }
 @keyframes message-arrival-glow {
   0% { border-color: #70f0ab; background: #125238; box-shadow: 0 0 14px rgba(77, 217, 135, .65); }
   100% { box-shadow: none; }

@@ -1,6 +1,6 @@
 import { makePABeep } from './paBeep'
 
-export type PAAnnouncement = 'exploration-warning' | 'orbit-hint' | 'friendly-ship-destroyed' | 'enemy-down' | 'enemy-star-discovered'
+export type PAAnnouncement = 'exploration-warning' | 'orbit-hint' | 'friendly-ship-destroyed' | 'enemy-down' | 'enemy-star-discovered' | 'enemy-is-here' | 'level3-opening' | 'home-orbit-intrusion' | 'level3-radio-hint'
 export const paEffects = { noise: 1, grain: 1, thickness: .18, volume: .05 }
 export const paVoice = 'en_US-ryan-medium'
 const squelch = '/audio/ElevenLabs_walkie_talkie_police_radio_static,_short_squelch_beep_at_start,_light_crackle_interference_throughou.mp3'

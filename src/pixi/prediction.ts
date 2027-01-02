@@ -4,6 +4,22 @@ export type Position = { x: number; y: number }
 
 const TAU = Math.PI * 2
 
+export function curveDistance(curve: Curve, elapsed: number): number {
+  const velocity = number(curve.velocity, 0)
+  const boost = number(curve.speed_boost, 0)
+  const ramp = number(curve.speed_ramp_seconds, 0)
+  if (boost <= 0 || ramp <= 0) return velocity * Math.max(0, elapsed)
+  const duration = number(curve.valid_till, 0) - number(curve.valid_from, 0)
+  const t = Math.max(0, Math.min(duration, elapsed))
+  const integral = (x: number) => {
+    if (x <= 0) return 0
+    if (x >= ramp) return x - ramp / 2
+    const u = x / ramp
+    return ramp * (u ** 3 - u ** 4 / 2)
+  }
+  return velocity * t + boost * (integral(t) - integral(t - (duration - ramp)))
+}
+
 export function predictPositions(objects: Record<string, UniverseObject>, simulationTime: number): Map<string, Position> {
   const positions = new Map<string, Position>()
   const evaluating = new Set<string>()
@@ -47,7 +63,7 @@ function curveList(curves: UniverseObject['curves']): Curve[] {
 
 function predictCurve(curve: Curve, object: UniverseObject, focus: (id: string) => Position | null, time: number): Position | null {
   const phase = number(curve.phase, initialPhase(curve, object, focus))
-  const velocity = Math.max(0, number(curve.velocity, 0))
+  let velocity = Math.max(0, number(curve.velocity, 0))
 
   if (curve.type === 'STRAIGHT_LINE' || curve.motion_type === 'STRAIGHT_LINE') {
     const start = curve.start_location
@@ -60,10 +76,15 @@ function predictCurve(curve: Curve, object: UniverseObject, focus: (id: string) 
     const validTill = number(curve.valid_till, -1)
     const evaluationTime = validTill === -1 ? time : Math.min(time, validTill)
     const elapsed = Math.max(0, evaluationTime - number(curve.valid_from, evaluationTime))
-    return { x: start.x + (vector.x / length) * velocity * elapsed, y: start.y + (vector.y / length) * velocity * elapsed }
+    const distance = curveDistance(curve, elapsed)
+    return { x: start.x + (vector.x / length) * distance, y: start.y + (vector.y / length) * distance }
   }
 
   const elapsed = Math.max(0, time - number(curve.phase_updated_at, time))
+  if (curve.speed_boost && elapsed > 0) {
+    const start = number(curve.valid_from, time)
+    velocity = (curveDistance(curve, time - start) - curveDistance(curve, time - elapsed - start)) / elapsed
+  }
 
   if (curve.motion_type === 'INTERSTELLAR_ELLIPSE') {
     const centre = asPosition(curve.centre)

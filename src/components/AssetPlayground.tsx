@@ -4,8 +4,9 @@ import { PAPreview } from './PAPreview'
 import { SoundtrackPreview } from './SoundtrackPreview'
 
 export function AssetPlayground() {
-  const [jet, setJet] = useState(true)
-  const [asset, setAsset] = useState<'ship' | 'radio' | 'pa' | 'soundtrack'>('soundtrack')
+  const [jet, setJet] = useState(false)
+  const [rcs, setRcs] = useState(false)
+  const [asset, setAsset] = useState<'ship' | 'radio' | 'pa' | 'soundtrack'>('ship')
   return (
     <main className="asset-playground">
       <nav className="asset-preview-tabs">
@@ -18,8 +19,12 @@ export function AssetPlayground() {
       <div className="asset-ship-preview">
         {jet && <img className="asset-ship-exhaust" src={`${import.meta.env.BASE_URL}icons/ship-exhaust.svg`} alt="" />}
         <img className="asset-ship-body" src={`${import.meta.env.BASE_URL}icons/satellite-ship.svg`} alt="Satellite ship with solar panels" />
+        {rcs && <img className="asset-ship-rcs" src={`${import.meta.env.BASE_URL}icons/ship-rcs.svg`} alt="Two white braking thrusters" />}
       </div>
-      <button className="asset-jet-toggle" aria-pressed={jet} onClick={() => setJet(!jet)}>JET · {jet ? 'ON' : 'OFF'}</button>
+      <div className="asset-jet-controls">
+        <button className="asset-jet-toggle" aria-pressed={jet} onClick={() => setJet(!jet)}>JET · {jet ? 'ON' : 'OFF'}</button>
+        <button className="asset-jet-toggle" aria-pressed={rcs} onClick={() => setRcs(!rcs)}>RCS · {rcs ? 'ON' : 'OFF'}</button>
+      </div>
       </>}
     </main>
   )

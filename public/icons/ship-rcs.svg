@@ -1,0 +1,20 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="-120 -120 480 480">
+  <defs>
+    <linearGradient id="exhaust" x1="0" y1="1" x2="0" y2="0">
+      <stop stop-color="white"/>
+      <stop offset=".35" stop-color="white" stop-opacity=".85"/>
+      <stop offset="1" stop-color="white" stop-opacity="0"/>
+    </linearGradient>
+    <filter id="soft" x="-70%" y="-40%" width="240%" height="180%"><feGaussianBlur stdDeviation="2"/></filter>
+    <g id="jet">
+      <path d="M-5 0 Q-9 -13 0 -39 Q9 -13 5 0Z" fill="url(#exhaust)" filter="url(#soft)"/>
+      <path fill="url(#exhaust)" d="M-3 0 Q-6 -12 0 -32 Q6 -12 3 0Z">
+        <animate attributeName="d" dur=".28s" repeatCount="indefinite" calcMode="discrete" values="M-3 0 Q-6 -12 0 -32 Q6 -12 3 0Z;M-3 0 Q-5 -11 1 -25 Q5 -13 3 0Z;M-3 0 Q-7 -14 -1 -37 Q6 -13 3 0Z;M-3 0 Q-6 -10 0 -29 Q5 -11 3 0Z"/>
+      </path>
+    </g>
+  </defs>
+  <g transform="translate(120 120) rotate(45)">
+    <use href="#jet" transform="translate(-24 -3) rotate(-12) scale(1 6.75)"/>
+    <use href="#jet" transform="translate(24 -3) rotate(12) scale(1 6.75)"/>
+  </g>
+</svg>

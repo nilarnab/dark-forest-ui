@@ -16,6 +16,8 @@ export interface Curve {
   phase?: number
   phase_updated_at?: number
   velocity?: number
+  speed_boost?: number
+  speed_ramp_seconds?: number
   direction?: number
   start_location?: { x?: number; y?: number }
   direction_vector?: { x?: number; y?: number }

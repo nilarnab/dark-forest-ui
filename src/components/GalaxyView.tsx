@@ -2,6 +2,7 @@ import { useCallback, useEffect, useLayoutEffect, useRef, useState, type ReactNo
 import { useDispatch, useSelector } from 'react-redux'
 import { GalaxyRenderer } from '../pixi/GalaxyRenderer'
 import { predictPositions } from '../pixi/prediction'
+import { blockedOrbitRadii, orbitRadiusBlocked } from '../pixi/orbitClearance'
 import type { RootState } from '../store'
 import { selectObject } from '../store/universeSlice'
 import { currentUniverseId } from '../firebase/listener'
@@ -11,6 +12,7 @@ import { cachedAuthToken, cachedPlayerId, cachedUsername } from '../session'
 import { RadioSignalPreview, defaultRadioParams, type RadioSource } from './RadioSignalPreview'
 import { PAControl } from './PAControl'
 import { PAPlayback, type PAAnnouncement } from '../audio/paPlayback'
+import { MusicPlayer } from './MusicPlayer'
 
 type TransientMessage = {
   level: 1 | 2 | 3 | 4
@@ -54,6 +56,7 @@ export function GalaxyView({ musicControl }: { musicControl?: ReactNode }) {
   const [orbitTransferMode, setOrbitTransferMode] = useState(false)
   const [fleetAimMode, setFleetAimMode] = useState(true)
   const floatingTransferRef = useRef<HTMLButtonElement>(null)
+  const transferModeButtonRef = useRef<HTMLButtonElement>(null)
   const transferSending = useRef(false)
   const [leftCollapsed, setLeftCollapsed] = useState(() => window.innerWidth < 640)
   const [rightCollapsed, setRightCollapsed] = useState(() => window.innerWidth < 640)
@@ -67,6 +70,8 @@ export function GalaxyView({ musicControl }: { musicControl?: ReactNode }) {
   const redAlertTimer = useRef<number | null>(null)
   const orbitIntruders = useRef(new Set<string>())
   const discoveredEnemyStars = useRef(new Set<string>())
+  const firstEnemyShipFound = useRef(false)
+  const [enemyContactFound, setEnemyContactFound] = useState(false)
   const livingShipsBefore = useRef(new Map<string, string>())
   const [clockPulse, setClockPulse] = useState(0)
   const [tutorialSaving, setTutorialSaving] = useState(false)
@@ -81,14 +86,13 @@ export function GalaxyView({ musicControl }: { musicControl?: ReactNode }) {
   const levelTwoClusterAttackNotified = useRef<string | null>(null)
   const searchWarningSent = useRef<string | null>(null)
   const searchHintSent = useRef<string | null>(null)
-  const orbitRadiusTipSent = useRef<string | null>(null)
+  const levelThreeRadioHintSent = useRef<string | null>(null)
   const starBlastTimers = useRef(new Map<string, number>())
   const starBlastRequests = useRef(new Set<string>())
   const seenStarBlastEvents = useRef(new Set<string>())
   const tutorialRequestInFlight = useRef(false)
   const tutorialIntermissionTimer = useRef<number | null>(null)
   const enemyContactRequested = useRef<string | null>(null)
-  const combatStarRequested = useRef(false)
   const combatStartTimer = useRef<number | null>(null)
   const tutorialWaitNoticeAt = useRef(0)
   const careerCompletionRequested = useRef(false)
@@ -101,7 +105,7 @@ export function GalaxyView({ musicControl }: { musicControl?: ReactNode }) {
   const universeId = currentUniverseId()
   const currentUsername = cachedPlayerId()
   const levelOneCareer = universe?.career === true && universe.career_level === 1
-  const paAvailable = universe?.career === true && universe.career_level === 2
+  const paAvailable = universe?.career === true && (universe.career_level === 2 || universe.career_level === 3)
   useEffect(() => {
     if (!paAvailable) return
     const pa = new PAPlayback(setPaSpeaking)
@@ -122,6 +126,14 @@ export function GalaxyView({ musicControl }: { musicControl?: ReactNode }) {
     : null
   const openingBriefingMessages = openingBriefing?.messages ?? []
   const openingBriefingStep = Math.max(0, Math.min(Math.max(0, openingBriefingMessages.length - 1), openingBriefing?.step ?? 0))
+  const openingBriefingNarrated = useRef<string | null>(null)
+  useEffect(() => {
+    if (universe?.career !== true || universe.career_level !== 3 || !openingBriefing || openingBriefingMessages[openingBriefingStep]?.trim().toLowerCase() !== 'explore the star field and locate the enemy.') return
+    const key = `${universeId}:${openingBriefingStep}`
+    if (openingBriefingNarrated.current === key || !paRef.current) return
+    openingBriefingNarrated.current = key
+    paRef.current.enqueue('level3-opening')
+  }, [universe?.career, universe?.career_level, universeId, openingBriefing, openingBriefingStep, openingBriefingMessages])
   const regularMatch = Boolean(universe && universe.career !== true && typeof universe.creator_id === 'string')
   const isMatchCreator = regularMatch && universe?.creator_id === currentUsername
   const matchPaused = regularMatch && universe?.active !== true
@@ -138,6 +150,7 @@ export function GalaxyView({ musicControl }: { musicControl?: ReactNode }) {
   const initialTutorialActive = tutorialStep !== null && tutorialStep < 6 && !tutorialIntermission
   const enemyContactTutorialActive = enemyContactStep !== null && enemyContactStep < 2
   const combatTutorialActive = combatTutorialStep !== null && combatTutorialStep < 7 && combatTutorialStep !== 4
+  const transferTutorialActive = combatTutorialStep !== null && combatTutorialStep <= 3
   const tutorialActive = Boolean(openingBriefing) || initialTutorialActive || enemyContactTutorialActive || combatTutorialActive || radioTutorialActive || radioExplanationActive || radioBearingsActive
   const playerCardRef = useRef<HTMLDivElement>(null)
   const agentCardRef = useRef<HTMLDivElement>(null)
@@ -193,6 +206,13 @@ export function GalaxyView({ musicControl }: { musicControl?: ReactNode }) {
   const currentTime = estimatedUniverseTime(universe, clockPulse)
   useEffect(() => {
     const briefing = universe?.career_state?.opening_briefing
+    if (universe?.career !== true || universe.career_level !== 3 || universe.active !== true || !briefing?.completed || levelThreeRadioHintSent.current === universeId) return
+    if (currentTime < (briefing.completed_at ?? 0) + 5) return
+    levelThreeRadioHintSent.current = universeId
+    addTransientMessage('You can use radar to guess the enemy home star. Press R.', 'info', 'level3-radio-hint')
+  }, [universe, currentTime, universeId])
+  useEffect(() => {
+    const briefing = universe?.career_state?.opening_briefing
     if (universe?.career !== true || universe.career_level !== 2 || levelTwoCareer || universe.active !== true || !briefing?.completed || searchWarningSent.current === universeId) return
     if (currentTime < (briefing.completed_at ?? 0) + 3) return
     searchWarningSent.current = universeId
@@ -213,7 +233,7 @@ export function GalaxyView({ musicControl }: { musicControl?: ReactNode }) {
     typeof object.owner === 'string' && object.owner !== currentUsername && detectedObjectIds.has(id),
   )?.[0] ?? null
   const tutorialObjectId = combatTutorialActive
-    ? combatTutorialStep === 0 ? assignedShipId : combatTutorialStep === 2 ? universe?.career_state?.enemy_contact_star_id ?? null : null
+    ? combatTutorialStep === 1 ? assignedShipId : combatTutorialStep === 2 ? universe?.career_state?.enemy_contact_star_id ?? null : null
     : enemyContactTutorialActive
     ? enemyContactStep === 0 ? universe?.career_state?.enemy_contact_ship_id ?? detectedEnemyShipId : universe?.career_state?.enemy_contact_star_id ?? null
     : tutorialStep === 2 ? assignedStarId : tutorialStep === 3 ? assignedShipId : null
@@ -222,6 +242,7 @@ export function GalaxyView({ musicControl }: { musicControl?: ReactNode }) {
     universe?.darkforest !== true || selectedObject.owner === currentUsername || detectedObjectIds.has(selectedObjectId ?? '')
   ))
   const maneuverBlocked = typeof selectedObject?.maneuver_blocked_till === 'number' && selectedObject.maneuver_blocked_till > currentTime
+  const unsafeTransferRadius = Boolean(transferTargetId && orbitRadiusBlocked(transferRadius, blockedOrbitRadii(objects, selectedObjectId, transferTargetId, currentTime)))
   const pendingDeparture = maneuverBlocked ? Object.values(selectedObject?.curves ?? {}).find(curve => curve?.motion_type === 'ORBIT' && (curve.valid_from ?? -Infinity) <= currentTime && typeof curve.valid_till === 'number' && curve.valid_till > currentTime)?.valid_till : undefined
   const [abortingTransfer, setAbortingTransfer] = useState(false)
   const guns = Object.entries(selectedObject?.objects ?? {}).filter(([, attached]) => attached.type === 'GUN')
@@ -247,6 +268,38 @@ export function GalaxyView({ musicControl }: { musicControl?: ReactNode }) {
   const localDefeatReason = [localDefeat?.reasons.join(' · '), localDefeat?.defeated ? clusterBlastLossHint : null].filter(Boolean).join(' · ')
   const opponents = currentUsername ? participants.filter((player) => player !== currentUsername) : []
   const won = Boolean(currentUsername && !localDefeat?.defeated && opponents.length && opponents.every((player) => participantStates.get(player)?.defeated))
+  const matchEnded = won || localDefeat?.defeated === true
+  const pendingDeathBlast = Object.values(universe?.events ?? {}).some(event => event?.type === 'STAR_DIED' && event.resolved !== true)
+  const [resultVisible, setResultVisible] = useState(false)
+  const resultSettled = matchEnded && !pendingDeathBlast
+  const resultStarDestroyed = (localDefeat?.defeated ? [localDefeat] : opponents.map(player => participantStates.get(player))).some(state => state?.reasons.includes('ASSIGNED STAR DESTROYED.'))
+  const matchEndedRef = useRef(false)
+  matchEndedRef.current = matchEnded
+  useEffect(() => {
+    if (!matchEnded) return
+    paRef.current?.stop()
+    setRadioEnabled(false)
+    setTransientMessages([])
+    messageTimers.current.forEach(timer => window.clearTimeout(timer))
+    messageTimers.current.clear()
+    narrativeTimers.current.forEach(timer => window.clearTimeout(timer))
+    narrativeTimers.current.clear()
+  }, [matchEnded])
+  useEffect(() => {
+    setResultVisible(false)
+    if (!resultSettled) return
+    // Keep drawing the final destruction snapshot and shockwaves before
+    // stopping the ticker or covering the battlefield with the result.
+    const timer = window.setTimeout(() => {
+      renderer.current?.endMatch()
+      setResultVisible(true)
+    }, resultStarDestroyed ? 4000 : 250)
+    if (universe?.career === true || won || participants.filter(player => !participantStates.get(player)?.defeated).length <= 1) {
+      const token = cachedAuthToken()
+      if (token) void fetch(`${import.meta.env.VITE_SIMULATION_API_URL ?? 'http://localhost:5000'}/universes/${encodeURIComponent(universeId)}/finish`, { method: 'POST', headers: { Authorization: `Bearer ${token}` } }).catch(error => console.warn('Could not stop finished match', error))
+    }
+    return () => window.clearTimeout(timer)
+  }, [resultSettled, resultStarDestroyed, universeId])
   const isLoggedInCareerOwner = Boolean(universe?.career === true && currentUsername && cachedUsername() === currentUsername)
   useEffect(() => {
     const state = universe?.career_state
@@ -265,28 +318,16 @@ export function GalaxyView({ musicControl }: { musicControl?: ReactNode }) {
     const galaxy = new GalaxyRenderer(
       host.current,
       (id, point) => {
+        if (matchEndedRef.current) return
         console.log('Object clicked:', id)
         playUiClick()
         const current = interaction.current
         const clicked = current.objects[id]
         const ownShip = clicked?.owner === cachedPlayerId() && clicked.type === 'ARTIFICIAL' && clicked.sub_type !== 'PROJECTILE' && (clicked.life ?? 1) > 0
         if (radioEnabledRef.current && !ownShip) return
-        if (current.combatTutorialStep === 0) {
-          if (id === current.assignedShipId) {
-            dispatch(selectObject(id))
-            void runTutorialAction('combat_ship')
-          }
-          return
-        }
-        if (current.combatTutorialStep === 2) {
-          if (id === current.enemyStarId && current.selectedObject?.type === 'ARTIFICIAL') {
-            setTransferTargetId(id)
-            setTransferRadius(suggestRadius(current.selectedObject, clicked, id, current.objects, current.currentTime, current.selectedObjectId))
-            setTransferStatus(null)
-            void runTutorialAction('combat_star')
-          }
-          return
-        }
+        if (current.combatTutorialStep === 0 || current.combatTutorialStep === 3) return
+        if (current.combatTutorialStep === 1 && id !== current.assignedShipId) return
+        if (current.combatTutorialStep === 2 && id !== current.enemyStarId) return
         if (current.combatTutorialStep === 4) {
           notifyTutorialTransferWait()
           return
@@ -295,6 +336,7 @@ export function GalaxyView({ musicControl }: { musicControl?: ReactNode }) {
           setTransferTargetId(null)
           setTransferStatus(null)
           dispatch(selectObject(id))
+          if (current.combatTutorialStep === 1) void runTutorialAction('combat_ship')
           return
         }
         if (ownShip && !current.orbitTransferMode) {
@@ -319,6 +361,7 @@ export function GalaxyView({ musicControl }: { musicControl?: ReactNode }) {
           setTransferTargetId(id)
           setTransferRadius(suggestRadius(current.selectedObject, clicked, id, current.objects, current.currentTime, current.selectedObjectId))
           setTransferStatus(null)
+          if (current.combatTutorialStep === 2) void runTutorialAction('combat_star')
           return
         }
         if (current.orbitTransferMode) return
@@ -332,6 +375,7 @@ export function GalaxyView({ musicControl }: { musicControl?: ReactNode }) {
         dispatch(selectObject(id))
       },
       (point) => {
+        if (matchEndedRef.current) return
         if (radioEnabledRef.current) return
         playUiClick()
         const current = interaction.current
@@ -402,6 +446,13 @@ export function GalaxyView({ musicControl }: { musicControl?: ReactNode }) {
   }
 
   function toggleCombatMode(mode: 'aim' | 'transfer') {
+    if (combatTutorialActive) {
+      if (combatTutorialStep === 0 && mode === 'transfer' && !tutorialSaving) {
+        chooseMode('transfer')
+        void runTutorialAction('combat_orbit')
+      }
+      return
+    }
     const active = mode === 'aim' ? !radioEnabled && !orbitTransferMode && (fleetAimMode || Boolean(aimingGunId)) : orbitTransferMode
     chooseMode(active ? 'none' : mode)
   }
@@ -427,6 +478,7 @@ export function GalaxyView({ musicControl }: { musicControl?: ReactNode }) {
           const next = buttons[buttons.length - 1]
           if (next && !tutorialSaving) { event.preventDefault(); next.click() }
           else if (combatTutorialStep === 3) { event.preventDefault(); void sendTransfer() }
+          else if (combatTutorialStep === 1 || combatTutorialStep === 2) { event.preventDefault(); renderer.current?.confirmTransferCandidate() }
           return
         }
         if (orbitTransferMode) {
@@ -436,6 +488,7 @@ export function GalaxyView({ musicControl }: { musicControl?: ReactNode }) {
         }
         return
       }
+      if (combatTutorialStep === 0 && key === 't') { event.preventDefault(); toggleCombatMode('transfer'); return }
       if (tutorialActive && !radioTutorialActive) return
       if (radioTutorialActive && key !== 'r') return
       if (key !== 'a' && key !== 't' && key !== 'escape' && !(key === 'r' && radioAvailable)) return
@@ -457,6 +510,8 @@ export function GalaxyView({ musicControl }: { musicControl?: ReactNode }) {
   useEffect(() => {
     orbitIntruders.current.clear()
     discoveredEnemyStars.current.clear()
+    firstEnemyShipFound.current = false
+    setEnemyContactFound(false)
     livingShipsBefore.current.clear()
     setRedAlert(false)
     return () => { if (redAlertTimer.current !== null) window.clearTimeout(redAlertTimer.current) }
@@ -482,20 +537,26 @@ export function GalaxyView({ musicControl }: { musicControl?: ReactNode }) {
       if (!object.owner || object.owner === currentUsername || (object.life ?? 1) <= 0) continue
       if (object.type === 'NATURAL' && detectedObjectIds.has(id) && !discoveredEnemyStars.current.has(id)) {
         discoveredEnemyStars.current.add(id)
+        if (paAvailable) setEnemyContactFound(true)
         addTransientMessage('Discovered enemy home star', 'info', 'enemy-star-discovered')
       }
       if (object.type !== 'ARTIFICIAL' || object.sub_type === 'PROJECTILE') continue
+      if (paAvailable && detectedObjectIds.has(id) && !firstEnemyShipFound.current) {
+        firstEnemyShipFound.current = true
+        setEnemyContactFound(true)
+        addTransientMessage('Enemy is here', 'info', 'enemy-is-here')
+      }
       const orbit = curveList(object.curves).find(curve => curve.motion_type === 'ORBIT' && (curve.active === true || curve.valid_from !== undefined) && (curve.valid_from ?? -Infinity) <= currentTime && (curve.valid_till === undefined || curve.valid_till === -1 || currentTime < curve.valid_till))
       if (!orbit?.focus1 || !homeStars.has(orbit.focus1)) continue
       intruders.add(id)
-      if (orbitIntruders.current.has(id)) continue
-      addTransientMessage('RED ALERT: A new enemy ship has entered in home star orbit', 'alert')
+      if (levelOneCareer || orbitIntruders.current.has(id)) continue
+      addTransientMessage('RED ALERT: A new enemy ship has entered in home star orbit', 'alert', 'home-orbit-intrusion')
       setRedAlert(true)
       if (redAlertTimer.current !== null) window.clearTimeout(redAlertTimer.current)
       redAlertTimer.current = window.setTimeout(() => { setRedAlert(false); redAlertTimer.current = null }, 2200)
     }
     orbitIntruders.current = intruders
-  }, [universe, objects, currentUsername, currentTime, detectedObjectIds])
+  }, [universe, objects, currentUsername, currentTime, detectedObjectIds, levelOneCareer])
 
   useEffect(() => {
     const briefing = universe?.career_state?.opening_briefing
@@ -504,10 +565,6 @@ export function GalaxyView({ musicControl }: { musicControl?: ReactNode }) {
     if (elapsed >= 30 && searchHintSent.current !== universeId) {
       searchHintSent.current = universeId
       addTransientMessage('HINT 1: You can explore stars using orbit transfer. Press T, select the ship, then select the destination star.', 'info', 'orbit-hint')
-    }
-    if (elapsed >= 35 && orbitRadiusTipSent.current !== universeId) {
-      orbitRadiusTipSent.current = universeId
-      addTransientMessage('TIP: You can increase your current orbit radius. Press T, then choose a ship. Select the star that the ship is currently orbiting, then adjust the orbit radius by dragging the dotted circle.')
     }
   }, [universe, currentTime, universeId, levelTwoCareer, currentUsername, won, localDefeat?.defeated])
 
@@ -527,11 +584,19 @@ export function GalaxyView({ musicControl }: { musicControl?: ReactNode }) {
     void runTutorialAction('enemy_contact', detectedEnemyShipId)
   }, [levelOneCareer, tutorialStep, enemyContactStep, detectedEnemyShipId, universeId])
   useEffect(() => {
-    const enemyStarId = universe?.career_state?.enemy_contact_star_id
-    if (combatTutorialStep !== 2 || !enemyStarId || !detectedObjectIds.has(enemyStarId) || combatStarRequested.current) return
-    combatStarRequested.current = true
-    void runTutorialAction('combat_star')
-  }, [combatTutorialStep, detectedObjectIds, universe?.career_state?.enemy_contact_star_id])
+    if (combatTutorialStep === null || combatTutorialStep < 1 || combatTutorialStep > 3) return
+    setOrbitTransferMode(true)
+    setFleetAimMode(false)
+    setAimingGunId(null)
+    if (combatTutorialStep === 1) dispatch(selectObject(null))
+    else if (assignedShipId) dispatch(selectObject(assignedShipId))
+  }, [combatTutorialStep, assignedShipId, dispatch])
+  useEffect(() => {
+    const targetId = universe?.career_state?.enemy_contact_star_id
+    if (combatTutorialStep !== 3 || !orbitTransferMode || transferTargetId || !targetId || !objects[targetId] || selectedObject?.type !== 'ARTIFICIAL' || transferSending.current) return
+    setTransferTargetId(targetId)
+    setTransferRadius(suggestRadius(selectedObject, objects[targetId], targetId, objects, currentTime, selectedObjectId))
+  }, [combatTutorialStep, orbitTransferMode, transferTargetId, universe?.career_state?.enemy_contact_star_id, selectedObject, selectedObjectId, objects, currentTime])
   useEffect(() => {
     const enemyStarId = universe?.career_state?.enemy_contact_star_id
     if (combatTutorialStep !== 4 || !enemyStarId || !detectedObjectIds.has(enemyStarId)) return
@@ -551,7 +616,7 @@ export function GalaxyView({ musicControl }: { musicControl?: ReactNode }) {
 
   useLayoutEffect(() => {
     const playerCardTutorial = initialTutorialActive && tutorialStep === 1
-    const actionPanelTutorial = combatTutorialActive && combatTutorialStep === 1
+    const actionPanelTutorial = combatTutorialActive && combatTutorialStep === 0
     const transferSendTutorial = combatTutorialActive && combatTutorialStep === 3
     const agentStatusTutorial = combatTutorialActive && combatTutorialStep === 5
     if (!tutorialActive || !tutorialRevealed || (!tutorialObjectId && !playerCardTutorial && !actionPanelTutorial && !transferSendTutorial && !agentStatusTutorial && !radioTutorialActive)) {
@@ -563,9 +628,9 @@ export function GalaxyView({ musicControl }: { musicControl?: ReactNode }) {
       const bounds = radioTutorialActive ? radioButtonRef.current?.getBoundingClientRect() : playerCardTutorial
         ? playerCardRef.current?.getBoundingClientRect()
         : actionPanelTutorial
-          ? actionPanelRef.current?.getBoundingClientRect()
+          ? transferModeButtonRef.current?.getBoundingClientRect()
         : transferSendTutorial
-          ? transferSendRef.current?.getBoundingClientRect()
+          ? floatingTransferRef.current?.getBoundingClientRect()
         : agentStatusTutorial
           ? agentCardRef.current?.getBoundingClientRect()
         : tutorialObjectId ? renderer.current?.getObjectTutorialBounds(tutorialObjectId) : null
@@ -721,7 +786,7 @@ export function GalaxyView({ musicControl }: { musicControl?: ReactNode }) {
     seenStarBlastEvents.current.clear()
   }, [universeId])
   function saveCareerVictory() {
-    if (!won || universe?.career !== true || careerCompletionRequested.current) return
+    if (!won || !resultSettled || universe?.career !== true || careerCompletionRequested.current) return
     careerCompletionRequested.current = true
     setCareerCompletionState('saving')
     const apiUrl = import.meta.env.VITE_SIMULATION_API_URL ?? 'http://localhost:5000'
@@ -740,28 +805,29 @@ export function GalaxyView({ musicControl }: { musicControl?: ReactNode }) {
   }
   useEffect(() => {
     saveCareerVictory()
-  }, [universe?.career, universeId, won, currentUsername])
+  }, [universe?.career, universeId, won, resultSettled, currentUsername])
   useEffect(() => {
     const enabled = orbitTransferMode && !maneuverBlocked && selectedObject?.type === 'ARTIFICIAL' && transferTarget?.type === 'NATURAL'
     renderer.current?.setTransferPreview(
       enabled ? transferTargetId : null,
       transferRadius,
-      (radius) => setTransferRadius(distinctTransferRadius(radius, selectedObject, transferTargetId)),
+      (radius) => setTransferRadius(radius),
+      unsafeTransferRadius,
     )
-  }, [maneuverBlocked, orbitTransferMode, selectedObject, selectedObject?.type, transferRadius, transferTarget?.type, transferTargetId])
+  }, [maneuverBlocked, orbitTransferMode, selectedObject, selectedObject?.type, transferRadius, transferTarget?.type, transferTargetId, unsafeTransferRadius])
   useEffect(() => {
     renderer.current?.setTransferArrow(orbitTransferMode && controlsSelectedObject && !maneuverBlocked ? selectedObjectId : null)
   }, [orbitTransferMode, controlsSelectedObject, maneuverBlocked, selectedObjectId])
   useEffect(() => {
-    renderer.current?.setTransferSnap(orbitTransferMode && !tutorialActive, controlsSelectedObject && selectedObject?.type === 'ARTIFICIAL' ? selectedObjectId : null)
-  }, [orbitTransferMode, tutorialActive, controlsSelectedObject, selectedObject?.type, selectedObjectId])
+    renderer.current?.setTransferSnap(orbitTransferMode && (!tutorialActive || transferTutorialActive), controlsSelectedObject && selectedObject?.type === 'ARTIFICIAL' ? selectedObjectId : null)
+  }, [orbitTransferMode, tutorialActive, transferTutorialActive, controlsSelectedObject, selectedObject?.type, selectedObjectId])
   useEffect(() => {
     const sources = (fleetAimMode || aimingGunId && controlsSelectedObject) && !orbitTransferMode
       ? fleetGuns(objects, currentUsername).map(({ objectId, range }) => ({ id: objectId, range })) : []
     renderer.current?.setAimPreview(sources)
   }, [objects, currentUsername, aimingGunId, controlsSelectedObject, orbitTransferMode, fleetAimMode])
   useEffect(() => {
-    if (!orbitTransferMode || !transferTargetId || maneuverBlocked || tutorialActive) return
+    if (!orbitTransferMode || !transferTargetId || maneuverBlocked || (tutorialActive && combatTutorialStep !== 3)) return
     let frame = 0
     const update = () => {
       const bounds = renderer.current?.getObjectTutorialBounds(transferTargetId)
@@ -775,7 +841,7 @@ export function GalaxyView({ musicControl }: { musicControl?: ReactNode }) {
     }
     update()
     return () => cancelAnimationFrame(frame)
-  }, [orbitTransferMode, transferTargetId, maneuverBlocked, tutorialActive])
+  }, [orbitTransferMode, transferTargetId, maneuverBlocked, tutorialActive, combatTutorialStep])
 
   async function retryCareerLevel() {
     if (levelOneCareer) {
@@ -825,7 +891,8 @@ export function GalaxyView({ musicControl }: { musicControl?: ReactNode }) {
   }
 
   async function sendTransfer() {
-    if (!selectedObjectId || !transferTargetId || maneuverBlocked || transferSending.current) return
+    if (matchEndedRef.current) return
+    if (!selectedObjectId || !transferTargetId || maneuverBlocked || unsafeTransferRadius || transferSending.current) return
     transferSending.current = true
     playUiClick()
     setTransferStatus('Sending maneuver…')
@@ -849,12 +916,14 @@ export function GalaxyView({ musicControl }: { musicControl?: ReactNode }) {
       setAimingGunId(guns[0]?.[0] ?? null)
     } catch (error) {
       setTransferStatus(error instanceof Error ? error.message : 'Transfer request failed.')
+      if (combatTutorialStep === 3) addTransientMessage(error instanceof Error ? error.message : 'Transfer request failed.', 'correction')
     } finally {
       transferSending.current = false
     }
   }
 
   function fireFleet(target: { x: number; y: number }) {
+    if (matchEndedRef.current) return
     let inRange = false
     for (const { objectId, gunId, object, range } of fleetGuns(interaction.current.objects, cachedPlayerId())) {
       const source = renderer.current?.getObjectPosition(objectId) ?? positionOf(object)
@@ -1004,6 +1073,7 @@ export function GalaxyView({ musicControl }: { musicControl?: ReactNode }) {
   }
 
   function addTransientMessage(text: string, tone: TransientMessage['tone'] = 'info', narration?: PAAnnouncement) {
+    if (matchEndedRef.current) return
     const id = nextMessageId.current++
     const message: TransientMessage = { id, text, tone, level: 1, narration, receivedAt: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' }) }
     setTransientMessages((messages) => [...messages, message])
@@ -1097,7 +1167,7 @@ export function GalaxyView({ musicControl }: { musicControl?: ReactNode }) {
   }
 
   return (
-    <div data-mode-theme={redAlert ? 'alert' : orbitTransferMode ? 'transfer' : 'default'} className={`galaxy-shell${tutorialActive ? ' tutorial-active' : ''}${combatTutorialActive ? ' combat-tutorial' : ''}${combatTutorialStep === 2 ? ' combat-target-lock' : ''}${tutorialMapColorVisible ? ' tutorial-map-color-visible' : ''}${matchPaused ? ' match-paused' : ''}`}>
+    <div data-mode-theme={redAlert ? 'alert' : orbitTransferMode ? 'transfer' : 'default'} className={`galaxy-shell${tutorialActive ? ' tutorial-active' : ''}${combatTutorialActive ? ' combat-tutorial' : ''}${transferTutorialActive ? ' combat-target-lock' : ''}${tutorialMapColorVisible ? ' tutorial-map-color-visible' : ''}${matchPaused ? ' match-paused' : ''}`}>
       <div ref={host} className="galaxy-view" aria-label="Galaxy map" />
       {radioMounted && radioAvailable && assignedStarId && <div ref={radioOverlay} className={`game-radio-overlay${radioEnabled ? ' radio-enter' : ' radio-exit'}`}><RadioSignalPreview embedded getSources={getRadioSources} noiseSettings={{ amplitude: defaultRadioParams.noiseAmplitude, count: defaultRadioParams.noiseCount, sigma: defaultRadioParams.noiseSigma }} /></div>}
       <div className={`intrusion-alert-overlay${redAlert ? ' active' : ''}`} aria-hidden="true" />
@@ -1106,19 +1176,19 @@ export function GalaxyView({ musicControl }: { musicControl?: ReactNode }) {
         aria-label="Tutorial transfer in progress"
         aria-hidden="true"
       />}
-      {(!tutorialActive || radioTutorialActive) && !matchPaused && <div className={`combat-mode-toolbar${radioTutorialActive ? ' radio-tutorial-toolbar' : ''}`}>
-        <button type="button" aria-pressed={!orbitTransferMode && (fleetAimMode || Boolean(aimingGunId))} onClick={() => { playUiClick(); toggleCombatMode('aim') }}><kbd>A</kbd> AIMING</button>
-        <button type="button" aria-pressed={orbitTransferMode} onClick={() => { playUiClick(); toggleCombatMode('transfer') }}><kbd>T</kbd> ORBIT TRANSFER</button>
+      {(!tutorialActive || radioTutorialActive || (combatTutorialActive && combatTutorialStep !== null && combatTutorialStep <= 3)) && !matchPaused && <div className={`combat-mode-toolbar${radioTutorialActive ? ' radio-tutorial-toolbar' : ''}${combatTutorialActive ? ' transfer-tutorial-toolbar' : ''}`}>
+        <button type="button" disabled={transferTutorialActive} aria-pressed={!orbitTransferMode && (fleetAimMode || Boolean(aimingGunId))} onClick={() => { playUiClick(); toggleCombatMode('aim') }}><kbd>A</kbd> AIMING</button>
+        <button ref={transferModeButtonRef} className="transfer-mode-button" type="button" disabled={combatTutorialActive && combatTutorialStep !== 0} aria-pressed={orbitTransferMode} onClick={() => { playUiClick(); toggleCombatMode('transfer') }}><kbd>T</kbd> ORBIT TRANSFER</button>
         {radioAvailable && <button ref={radioButtonRef} className="radio-mode-button" type="button" aria-pressed={radioEnabled} disabled={!assignedStarId || won || localDefeat?.defeated || (radioTutorialActive && tutorialSaving)} onClick={() => { playUiClick(); toggleRadio() }}><kbd>R</kbd> RADIO RECEIVER</button>}
-        {!radioTutorialActive && (aimingGunId || fleetAimMode || orbitTransferMode || radioEnabled) && <button type="button" onClick={() => { playUiClick(); chooseMode('none') }}><kbd>ESC</kbd> CANCEL</button>}
+        {!radioTutorialActive && !transferTutorialActive && (aimingGunId || fleetAimMode || orbitTransferMode || radioEnabled) && <button type="button" onClick={() => { playUiClick(); chooseMode('none') }}><kbd>ESC</kbd> CANCEL</button>}
       </div>}
-      {tutorialActive && aimingGunId && <button type="button" className="aim-cancel-overlay" onClick={() => { playUiClick(); chooseMode('none') }}>
+      {tutorialActive && !transferTutorialActive && aimingGunId && <button type="button" className="aim-cancel-overlay" onClick={() => { playUiClick(); chooseMode('none') }}>
         <b>×</b><span>CANCEL AIMING MODE</span>
       </button>}
       {orbitTransferMode && !transferTargetId && !maneuverBlocked && <div className="transfer-choice-overlay" role="status">
         {controlsSelectedObject && selectedObject?.type === 'ARTIFICIAL' ? 'CHOOSE ANY STAR YOU WANT TO TRANSFER ORBIT TO' : 'SELECT ONE OF YOUR SHIPS'}
       </div>}
-      {!tutorialActive && orbitTransferMode && transferTargetId && !maneuverBlocked && <button ref={floatingTransferRef} type="button" className="floating-transfer-send" onClick={() => void sendTransfer()}>SEND TRANSFER ›</button>}
+      {(!tutorialActive || combatTutorialStep === 3) && orbitTransferMode && transferTargetId && !maneuverBlocked && <button ref={floatingTransferRef} type="button" className="floating-transfer-send" disabled={unsafeTransferRadius} onClick={() => void sendTransfer()}>{unsafeTransferRadius ? 'UNSAFE ORBIT' : 'SEND TRANSFER ›'}</button>}
       <aside className={`game-sidebar game-sidebar-left${leftCollapsed ? ' collapsed' : ''}`}>
         <button className="sidebar-collapse" onClick={() => setLeftCollapsed((value) => !value)}>{leftCollapsed ? '›' : '‹'}</button>
         <span className="sidebar-title">UNIVERSE ID · {universeId}</span>
@@ -1147,7 +1217,7 @@ export function GalaxyView({ musicControl }: { musicControl?: ReactNode }) {
           const state = participantStates.get(player) ?? { defeated: false, reasons: [] }
           const defeated = state.defeated && hasRadarContact
           return <div ref={player === currentUsername ? playerCardRef : player === 'agent_level_1' ? agentCardRef : undefined} key={player} className={`player-card${player === currentUsername || agentOnline ? ' online' : ' offline'}${defeated ? ' defeated' : ''}`}>
-            <strong>{player} <small>{defeated ? 'DEFEATED' : player === currentUsername || agentOnline ? 'ONLINE' : 'OFFLINE'}</small></strong>
+            <strong className="player-card-heading"><span className="player-name" title={player}>{player}</span><small>{defeated ? 'DEFEATED' : player === currentUsername || agentOnline ? 'ONLINE' : 'OFFLINE'}</small></strong>
             {hasRadarContact ? <>
               {stars.map(([id, star]) => <StatusBar key={id} label={`STAR ${id.slice(-4)}`} value={lifePercent(star)} />)}
               <ShipCount ships={ships} />
@@ -1157,7 +1227,7 @@ export function GalaxyView({ musicControl }: { musicControl?: ReactNode }) {
             </>}
           </div>
         })}
-        <div className="sidebar-music">{musicControl}</div>
+        <div className="sidebar-music">{universe?.career === true && universe.career_level === 2 ? <MusicPlayer trackId={enemyContactFound ? 'level2Combat' : 'level2Search'} /> : universe?.career === true && universe.career_level === 3 ? <MusicPlayer trackId={enemyContactFound ? 'level3Combat' : 'level3Search'} /> : musicControl}</div>
         {paAvailable && <PAControl muted={paMuted} speaking={paSpeaking} onMuteChange={value => { setPaMuted(value); localStorage.setItem('dark-forest-pa-muted', String(value)); paRef.current?.setMuted(value) }}/ >}
         {universe?.career === true && universe.career_level === 3 && <section className="match-control">
           <button type="button" aria-pressed={revealShips} onClick={() => { playUiClick(); setRevealShips(value => !value) }}>{revealShips ? 'HIDE ENEMY SHIPS' : 'REVEAL ALL SHIPS'}</button>
@@ -1171,14 +1241,14 @@ export function GalaxyView({ musicControl }: { musicControl?: ReactNode }) {
           ))}
         </section>
       </aside>
-      {localDefeat?.defeated && <TerminalOverlay
+      {resultVisible && localDefeat?.defeated && <TerminalOverlay
         tone="lost"
         reason={localDefeatReason}
         actions={universe?.career === true
           ? <button type="button" disabled={careerRetrying} onClick={() => void retryCareerLevel()}>{careerRetrying ? 'RESETTING…' : 'TRY AGAIN'}</button>
           : <button type="button" onClick={() => { window.location.assign('/?stage=intro-universe') }}>RETURN HOME</button>}
       />}
-      {won && <TerminalOverlay
+      {resultVisible && won && <TerminalOverlay
         tone="won"
         reason="ALL OTHER PLAYERS ARE DEFEATED."
         actions={isLoggedInCareerOwner
@@ -1211,7 +1281,7 @@ export function GalaxyView({ musicControl }: { musicControl?: ReactNode }) {
         <button type="button" aria-label="Zoom in" onClick={(event) => { playUiClick(); renderer.current?.zoomBy(1.2, { x: event.clientX, y: event.clientY }) }}>+</button>
         <button type="button" aria-label="Zoom out" onClick={(event) => { playUiClick(); renderer.current?.zoomBy(1 / 1.2, { x: event.clientX, y: event.clientY }) }}>−</button>
       </div>
-      {!radioEnabled && controlsSelectedObject && selectedObject?.type === 'ARTIFICIAL' && (
+      {!transferTutorialActive && !radioEnabled && controlsSelectedObject && selectedObject?.type === 'ARTIFICIAL' && (
         <div ref={actionPanelRef} className="transfer-panel">
           {guns.length > 0 && (
             <div className="gun-actions">
@@ -1233,7 +1303,7 @@ export function GalaxyView({ musicControl }: { musicControl?: ReactNode }) {
             <span className="transfer-title">ORBIT</span>
             {pendingDeparture !== undefined && !tutorialActive && <button type="button" disabled={abortingTransfer} onClick={() => void abortTransfer()}>{abortingTransfer ? 'ABORTING…' : 'ABORT TRANSFER'}</button>}
             {!orbitTransferMode ? (
-              <button type="button" disabled={maneuverBlocked} onClick={() => { playModeSound('transfer'); if (combatTutorialStep === 1) { setAimingGunId(null); setOrbitTransferMode(true); setTransferStatus(null); void runTutorialAction('combat_orbit'); return }; setAimingGunId(null); setOrbitTransferMode(true); setTransferStatus(null) }}>
+              <button type="button" disabled={maneuverBlocked} onClick={() => { playModeSound('transfer'); setAimingGunId(null); setOrbitTransferMode(true); setTransferStatus(null) }}>
                 ORBIT TRANSFER
               </button>
             ) : (
@@ -1247,7 +1317,7 @@ export function GalaxyView({ musicControl }: { musicControl?: ReactNode }) {
                   <>
                     <label>ORBIT RADIUS <output>{Math.round(transferRadius)}</output></label>
                     <span className="transfer-hint">Drag the green dotted orbit on the map.</span>
-                    <button ref={transferSendRef} className="transfer-send" type="button" onClick={() => void sendTransfer()}>SEND TRANSFER</button>
+                    <button ref={transferSendRef} className="transfer-send" type="button" disabled={unsafeTransferRadius} onClick={() => void sendTransfer()}>{unsafeTransferRadius ? 'UNSAFE ORBIT' : 'SEND TRANSFER'}</button>
                   </>
                 )}
               </>
@@ -1354,10 +1424,10 @@ function OpeningBriefingGuide({ message, step, total, saving, onBack, onNext }: 
 
 function CombatTutorialGuide({ step, saving, onNext }: { step: number; saving: boolean; onNext: () => void }) {
   const message = [
-    'CLICK YOUR SHIP TO COMMAND ITS MOVEMENTS AND WEAPONS.',
-    'HERE YOU CAN SHOOT BY DEFAULT OR ENTER ORBIT TRANSFER MODE. LET’S CHECK OUR SUSPECT STAR. CLICK ORBIT TRANSFER.',
-    'NOW CLICK THE STAR YOU WANT TO VISIT. IT CAN BE YOUR OWN STAR FOR A DIFFERENT ORBIT — BUT FOR NOW, VISIT THE ENEMY STAR.',
-    'CLICK SEND TRANSFER TO INITIATE THE MANEUVER.',
+    'LET’S TRANSFER ORBIT. PRESS T OR CLICK ORBIT TRANSFER TO ENTER TRANSFER MODE.',
+    'NOW SELECT THE SHIP YOU WOULD LIKE TO MOVE. THIS IS YOUR SHIP. POINT AT IT AND CLICK OR PRESS ENTER.',
+    'NOW SELECT THE STAR YOU WANT TO VISIT. LET’S VISIT THIS SUSPECT STAR. CLICK IT OR PRESS ENTER WHILE IT IS HIGHLIGHTED.',
+    'DRAG THE DOTTED CIRCLE TO ADJUST YOUR NEW ORBIT. CLICK SEND TRANSFER OR PRESS ENTER TO CONFIRM.',
     '',
     'YOU GOT IT! IT IS THE ENEMY STAR. WE CAN SEE ITS STATUS.',
     'OH NO, THEY ARE SHOOTING AT OUR STAR. A SHIP IS LESS RESILIENT THAN A STAR — SHOOT IT DOWN. YOU GOT THIS. BEST OF LUCK.',
