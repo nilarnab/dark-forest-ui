@@ -72,6 +72,9 @@ export interface Universe {
     current_step?: string
     status?: string
     tutorial_step?: number
+    radio_tutorial_step?: number
+    radio_tutorial_activated_at?: number
+    radio_bearings_at?: number
     tutorial_intermission?: boolean
     tutorial_intermission_started_at_ms?: number
     enemy_contact_tutorial_step?: number

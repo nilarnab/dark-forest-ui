@@ -1,0 +1,21 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 160">
+  <defs>
+    <linearGradient id="flame" x1="0" y1="0" x2="0" y2="1">
+      <stop stop-color="#eaffff"/>
+      <stop offset=".22" stop-color="#70eaff"/>
+      <stop offset=".58" stop-color="#258cff"/>
+      <stop offset="1" stop-color="#3265ff" stop-opacity="0"/>
+    </linearGradient>
+    <filter id="glow" x="-80%" y="-15%" width="260%" height="140%">
+      <feGaussianBlur stdDeviation="4"/>
+    </filter>
+    <path id="plume" d="M10 0 Q4 25 18 55 Q25 88 32 150 Q40 88 46 55 Q60 25 54 0 Q32 9 10 0Z">
+      <animate attributeName="d" dur=".32s" repeatCount="indefinite" calcMode="discrete" values="M10 0 Q4 25 18 55 Q25 88 32 150 Q40 88 46 55 Q60 25 54 0 Q32 9 10 0Z;M10 0 Q8 28 20 64 Q24 94 35 130 Q42 80 48 49 Q57 20 54 0 Q32 9 10 0Z;M10 0 Q1 30 16 62 Q19 100 29 156 Q43 96 48 60 Q63 30 54 0 Q32 9 10 0Z;M10 0 Q12 24 21 48 Q29 83 33 119 Q37 82 44 46 Q52 24 54 0 Q32 9 10 0Z;M10 0 Q3 24 17 58 Q22 93 30 145 Q42 97 47 57 Q59 23 54 0 Q32 9 10 0Z;M10 0 Q6 30 20 58 Q26 86 34 137 Q40 86 45 52 Q58 27 54 0 Q32 9 10 0Z"/>
+    </path>
+  </defs>
+  <use href="#plume" fill="#329cff" filter="url(#glow)" opacity=".8"/>
+  <use href="#plume" fill="url(#flame)"/>
+  <path fill="#eaffff" d="M23 0 Q17 22 32 72 Q47 22 41 0Z" opacity=".9">
+    <animate attributeName="opacity" values=".9;.65;1;.75;.95;.8" calcMode="discrete" dur=".32s" repeatCount="indefinite"/>
+  </path>
+</svg>

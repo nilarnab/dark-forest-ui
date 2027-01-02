@@ -86,7 +86,7 @@ export function CreateUniversePage({ embedded = false, onBack, onPreviewChange, 
           <input type="number" min="1" step="1" value={gunRange} onChange={(event) => setGunRange(Number(event.target.value))} required />
         </label>
         <label className="setup-row">
-          <span>RADAR RANGE <small>STAR · SHIP HAS HALF RANGE</small></span>
+          <span>RADAR RANGE <small>STARS AND SHIPS</small></span>
           <input type="number" min="1" step="1" value={radarRange} onChange={(event) => setRadarRange(Number(event.target.value))} required />
         </label>
         <label className="setup-row"><span>GUN POWER <small>DAMAGE PER HIT</small></span><input type="number" min="1" step="1" value={gunPower} onChange={event => setGunPower(Number(event.target.value))} required /></label>

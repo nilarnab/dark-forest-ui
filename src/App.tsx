@@ -13,11 +13,15 @@ import { currentUniverseId } from './firebase/listener'
 import { cachedAuthToken, cachedPlayerId } from './session'
 import { LevelOneInvitePage } from './components/LevelOneInvitePage'
 import { UniverseInvitePage } from './components/UniverseInvitePage'
+import { EffectsPlayground } from './components/EffectsPlayground'
+import { AssetPlayground } from './components/AssetPlayground'
 
 export default function App() {
   const dispatch = useDispatch<AppDispatch>()
   const universe = useSelector((state: RootState) => state.universe.universe)
   const isIntro = window.location.pathname === '/' || window.location.pathname === '/intro'
+  const isPlayground = window.location.pathname === '/dev/playground'
+  const isAssetPlayground = window.location.pathname === '/dev/playasset'
   const isLogin = window.location.pathname === '/intro/login'
   const isDarkForestIntro = window.location.pathname === '/intro/darkforest'
   const isUniverseSelection = window.location.pathname === '/intro/universe'
@@ -25,11 +29,11 @@ export default function App() {
   const isLevelOneInvite = window.location.pathname === '/invite/level1'
   const invitedUniverseId = /^\/invite\/universe\/([^/]+)$/.exec(window.location.pathname)?.[1]
   const isUniverseInvite = Boolean(invitedUniverseId)
-  const isGame = !isIntro && !isLogin && !isDarkForestIntro && !isUniverseSelection && !isUniverseCreation && !isLevelOneInvite && !isUniverseInvite
+  const isGame = !isPlayground && !isAssetPlayground && !isIntro && !isLogin && !isDarkForestIntro && !isUniverseSelection && !isUniverseCreation && !isLevelOneInvite && !isUniverseInvite
   useEffect(() => {
-    if (isIntro || isLogin || isDarkForestIntro || isUniverseSelection || isUniverseCreation || isLevelOneInvite || isUniverseInvite) return
+    if (!isGame) return
     return subscribeToUniverse(dispatch)
-  }, [dispatch, isIntro, isLogin, isDarkForestIntro, isUniverseSelection, isUniverseCreation, isLevelOneInvite, isUniverseInvite])
+  }, [dispatch, isGame])
   useEffect(() => {
     if (!isGame) return
     const username = cachedPlayerId()
@@ -90,6 +94,8 @@ export default function App() {
       window.clearInterval(timer)
     }
   }, [isGame, universe?.active, universe?.career, universe?.career_level])
+  if (isPlayground) return import.meta.env.DEV ? <EffectsPlayground /> : <IntroPage />
+  if (isAssetPlayground) return import.meta.env.DEV ? <AssetPlayground /> : <IntroPage />
   if (isIntro) return <IntroPage />
   if (isDarkForestIntro) return <DarkForestIntroPage />
   if (isLogin) return <LoginPage />
@@ -97,5 +103,5 @@ export default function App() {
   if (isUniverseCreation) return <CreateUniversePage />
   if (isLevelOneInvite) return <LevelOneInvitePage />
   if (invitedUniverseId) return <UniverseInvitePage universeId={decodeURIComponent(invitedUniverseId)} />
-  return <GalaxyView musicControl={<MusicPlayer />} />
+  return <GalaxyView musicControl={universe ? <MusicPlayer trackId={universe.career === true && universe.career_level === 1 ? (universe.career_state?.combat_tutorial_step ?? 0) >= 7 ? 'combat' : 'chase' : 'ambient'} /> : null} />
 }

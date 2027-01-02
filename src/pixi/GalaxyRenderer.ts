@@ -1,6 +1,7 @@
 import { Application, Assets, Circle, Container, FederatedPointerEvent, Graphics, Sprite, Text, Texture } from 'pixi.js'
 import type { Curve, Universe, UniverseObject } from '../types/universe'
 import { predictPositions } from './prediction'
+import { EngineBurnAudio, engineBurnStrength } from '../audio/engineBurn'
 import { STAR_DEATH_WAVE_DURATIONS, STAR_DEATH_WAVE_RADII, STAR_DEATH_WAVE_STARTS } from '../animations/starDeath'
 
 type Position = { x: number; y: number }
@@ -15,7 +16,7 @@ type TutorialCameraReturn = { startedAt: number; startZoom: number; endZoom: num
 type StarDeathEffect = { view: Graphics; position: Position; startedAt: number }
 
 const subtypeIconUrls: Record<string, string> = {
-  cruise_level_1: '/icons/scout-ship.svg',
+  cruise_level_1: '/icons/satellite-ship.svg',
 }
 
 // Stars do not yet persist their death-blast radius in Firebase. Keep the UI
@@ -115,6 +116,9 @@ export class GalaxyRenderer {
   private transferSelectedShipId: string | null = null
   private transferSnapRings = new Graphics()
   private themeProgress = 0
+  private radioMode = false
+  private engineAudio: EngineBurnAudio | null = null
+  private radioProgress = 0
   private aimPointer: Position | null = null
   private hoveredStarId: string | null = null
 
@@ -125,6 +129,7 @@ export class GalaxyRenderer {
   private onHitCorrection: (message: string) => void,
   private onHitVerification: (projectileId: string, targetId: string, hitTime: number, clientDistance: number) => void,
   private onCollisionVerification: (firstId: string, secondId: string, hitTime: number) => void,
+    private playgroundSatellite = false,
   ) {
     this.app = new Application()
   }
@@ -137,6 +142,9 @@ export class GalaxyRenderer {
       return false
     }
     this.initialized = true
+    this.engineAudio = new EngineBurnAudio()
+    window.addEventListener('pointerdown', this.engineAudio.unlock)
+    window.addEventListener('keydown', this.engineAudio.unlock)
     this.host.appendChild(this.app.canvas)
     this.app.stage.eventMode = 'static'
     this.app.stage.hitArea = this.app.screen
@@ -238,6 +246,12 @@ export class GalaxyRenderer {
   }
 
   destroy() {
+    if (this.engineAudio) {
+      window.removeEventListener('pointerdown', this.engineAudio.unlock)
+      window.removeEventListener('keydown', this.engineAudio.unlock)
+      this.engineAudio.dispose()
+      this.engineAudio = null
+    }
     this.disposed = true
     if (!this.initialized) return
     this.initialized = false
@@ -268,6 +282,17 @@ export class GalaxyRenderer {
   getObjectPosition(id: string): Position | null {
     const position = this.objectTargets.get(id)
     return position ? { ...position } : null
+  }
+
+  getObjectScreenFrame(id: string) {
+    const view = this.objectViews.get(id)
+    if (!view || !this.initialized) return null
+    const screen = this.world.toGlobal(view.position)
+    return { x: screen.x, y: screen.y, zoom: this.world.scale.x }
+  }
+
+  setRadioMode(enabled: boolean) {
+    this.radioMode = enabled
   }
 
   setTransferPreview(targetId: string | null, radius: number, onRadiusChange?: (radius: number) => void) {
@@ -322,6 +347,15 @@ export class GalaxyRenderer {
     }
     if (id) this.onObjectClick(id, point)
     else this.onBlankClick(point)
+  }
+
+  confirmTransferCandidate() {
+    if (!this.aimPointer) return false
+    const point = this.world.toLocal(this.aimPointer)
+    const candidate = this.transferSnapEnabled ? this.nearestTransferCandidate(point) : null
+    if (!candidate) return false
+    this.onObjectClick(candidate, point)
+    return true
   }
 
   private drawTransferSnap(now: number) {
@@ -644,7 +678,17 @@ export class GalaxyRenderer {
     const flare = deathElapsed === null ? 0 : Math.max(0, 1 - deathElapsed / .75) * 4
     const radius = 4 + damage * 8 + flare
     const color = interpolateColor(0xf2f7ff, 0xff3d3d, damage)
-    marker.clear().circle(0, 0, radius).fill({ color })
+    marker.clear()
+    if (this.playgroundSatellite) {
+      // Match the asset preview's soft blue halo while keeping the existing
+      // life-dependent swelling and red death transition.
+      const haloColor = interpolateColor(0x74bfff, 0xff3d3d, damage)
+      for (let layer = 16; layer >= 1; layer--) {
+        const fraction = layer / 16
+        marker.circle(0, 0, radius * (1 + 1.5 * fraction)).fill({ color: haloColor, alpha: .15 * (1 - fraction) ** 1.4 })
+      }
+    }
+    marker.circle(0, 0, radius).fill({ color: this.playgroundSatellite ? interpolateColor(0xffffff, 0xff3d3d, damage) : color })
     marker.alpha = 1
   }
 
@@ -839,13 +883,16 @@ export class GalaxyRenderer {
     this.lastFrameTime = now
     this.themeProgress = Math.max(0, Math.min(1, this.themeProgress + delta * (this.transferSnapEnabled ? 1 : -1)))
     const mix = this.themeProgress
-    this.app.renderer.background.color = blendColor(mapThemes.default.background, mapThemes.transfer.background, mix)
+    this.radioProgress = Math.max(0, Math.min(1, this.radioProgress + delta * (this.radioMode ? 1 : -1)))
+    const radioFade = 1 - this.radioProgress ** 2 * (3 - 2 * this.radioProgress)
+    this.app.renderer.background.color = blendColor(this.playgroundSatellite ? 0x02050a : mapThemes.default.background, mapThemes.transfer.background, mix)
     this.grid.tint = blendColor(mapThemes.default.gridTint, mapThemes.transfer.gridTint, mix)
     this.starfield.tint = blendColor(mapThemes.default.starfieldTint, mapThemes.transfer.starfieldTint, mix)
     this.grid.alpha = 1 - 0.65 * mix
     this.starfield.alpha = 1 - 0.7 * mix
-    this.radarRanges.alpha = 1 - mix
-    this.selections.alpha = 1 - mix
+    this.radarRanges.alpha = (1 - mix) * radioFade
+    this.selections.alpha = (1 - mix) * radioFade
+    for (const layer of [this.curves, this.ownerIndicators, this.blastRanges, this.aimPreview, this.transferPreview, this.transferSnapRings]) layer.alpha = radioFade
     const reconcilingPause = now < this.pauseReconciliationUntil
     const easing = 1 - Math.exp(-(reconcilingPause ? 6 : 18) * delta)
     const fade = Math.min(1, delta * 4)
@@ -902,10 +949,14 @@ export class GalaxyRenderer {
     }
     this.refreshDarkForestVisibility(simulationTime)
     this.refreshTimedCurves()
+    const futurePositions = predictPositions(this.predictionObjects, simulationTime + 0.02)
+    let engineStrength = 0
 
     this.objectViews.forEach((view, id) => {
       const target = this.objectTargets.get(id)
       const object = this.predictionObjects[id]
+      const radioObject = object?.type === 'NATURAL' || (object?.type === 'ARTIFICIAL' && object.owner === this.ownerUsername && object.sub_type !== 'PROJECTILE')
+      view.visible = radioObject || radioFade > 0
       // A received fire event owns the projectile's visual for its entire
       // flight. Firebase still supplies the shared projectile record, but it
       // must not replace the client prediction mid-flight or produce a pause
@@ -918,8 +969,35 @@ export class GalaxyRenderer {
       const visible = Math.max(0, Math.min(1, (this.objectVisibility.get(id) ?? 0) + (shouldShow ? fade : -fade)))
       this.objectVisibility.set(id, visible)
       if (target) view.position.set(view.x + (target.x - view.x) * easing, view.y + (target.y - view.y) * easing)
-      view.alpha = visible
+      view.alpha = visible * (radioObject ? 1 : radioFade)
       view.scale.set((1 / zoom) * (0.6 + visible * 0.4))
+      if (object?.sub_type === 'cruise_level_1') {
+        const icon = view.children.find(child => child instanceof Sprite)
+        const future = futurePositions?.get(id)
+        if (icon && target && future) {
+          const dx = future.x - target.x
+          const dy = future.y - target.y
+          if (Math.hypot(dx, dy) > 0.0001) icon.rotation = Math.atan2(dy, dx) + Math.PI / 4
+        }
+        let flame = view.getChildByLabel('satellite-exhaust') as Graphics | null
+        const burn = engineBurnStrength(curveEntries(object.curves).map(([, curve]) => curve), simulationTime)
+        if (object.owner === this.ownerUsername && !this.simulationPaused && !this.radioMode) engineStrength = Math.max(engineStrength, burn)
+        if (burn > .001 && icon && !this.radioMode) {
+          const angle = icon.rotation + Math.PI / 4
+          if (!flame) {
+            flame = new Graphics({ label: 'satellite-exhaust' })
+            view.addChildAt(flame, 0)
+          }
+          flame.visible = true
+          flame.rotation = angle
+          flame.scale.set(1)
+          flame.alpha = Math.sqrt(burn)
+          const length = [19, 16, 22, 15, 20, 17][Math.floor(now / 53) % 6] * burn
+          flame.clear().moveTo(-3, 6).quadraticCurveTo(-6, 6 + length * .3, 0, 6 + length).quadraticCurveTo(6, 6 + length * .3, 3, 6).closePath().fill({ color: 0x258cff, alpha: .65 })
+            .moveTo(-2, 6).quadraticCurveTo(-3, 6 + length * .2, 0, 6 + length * .72).quadraticCurveTo(3, 6 + length * .2, 2, 6).closePath().fill({ color: 0x70eaff })
+            .moveTo(-1, 6).lineTo(0, 6 + length * .4).lineTo(1, 6).closePath().fill({ color: 0xeaffff })
+        } else if (flame) flame.visible = false
+      }
       if (!target && visible === 0) {
         view.destroy()
         this.objectViews.delete(id)
@@ -927,6 +1005,7 @@ export class GalaxyRenderer {
         this.objectIconSubtypes.delete(id)
       }
     })
+    this.engineAudio?.update(engineStrength)
 
     // Life changes arrive as discrete Firebase values; ease the visual state
     // every rendered frame so a star's colour and size never jump.
@@ -1151,15 +1230,16 @@ export class GalaxyRenderer {
   }
 
   private async applySubtypeIcon(id: string, view: Container, subtype: string | undefined, fallbackMarker: Graphics) {
-    const url = subtype ? subtypeIconUrls[subtype] : undefined
+    const satellite = subtype === 'cruise_level_1'
+    const url = satellite ? '/icons/satellite-ship.svg' : subtype ? subtypeIconUrls[subtype] : undefined
     if (!url) return
     try {
       const texture = await Assets.load<Texture>(url)
       if (view.destroyed || this.objectIconSubtypes.get(id) !== subtype) return
       const icon = new Sprite(texture)
       icon.anchor.set(0.5)
-      icon.width = 18
-      icon.height = 18
+      icon.width = satellite ? 28 : 18
+      icon.height = satellite ? 28 : 18
       icon.tint = 0xf2f7ff
       fallbackMarker.visible = false
       view.addChild(icon)
@@ -1175,7 +1255,7 @@ export class GalaxyRenderer {
       const y = ((i * 613) % 3000) - 1500
       stars.circle(x, y, i % 7 === 0 ? 1.2 : 0.65)
     }
-    return stars.fill({ color: 0xffffff, alpha: 0.55 })
+    return stars.fill({ color: 0xffffff, alpha: this.playgroundSatellite ? 0.22 : 0.55 })
   }
 
   private makeGrid() {
@@ -1186,9 +1266,9 @@ export class GalaxyRenderer {
       grid.moveTo(coordinate, -size).lineTo(coordinate, size)
       grid.moveTo(-size, coordinate).lineTo(size, coordinate)
     }
-    grid.stroke({ color: 0x1c3549, width: 1, alpha: 0.4, pixelLine: true })
+    grid.stroke({ color: 0x1c3549, width: 1, alpha: this.playgroundSatellite ? 0.18 : 0.4, pixelLine: true })
     grid.moveTo(-size, 0).lineTo(size, 0).moveTo(0, -size).lineTo(0, size)
-    grid.stroke({ color: 0x47718f, width: 1, alpha: 0.65, pixelLine: true })
+    grid.stroke({ color: 0x47718f, width: 1, alpha: this.playgroundSatellite ? 0.32 : 0.65, pixelLine: true })
     return grid
   }
 

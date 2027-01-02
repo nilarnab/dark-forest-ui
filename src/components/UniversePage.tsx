@@ -41,6 +41,8 @@ export function UniversePage({ embedded = false, onBack, onCreateNew }: { embedd
   const [universes, setUniverses] = useState<string[]>([])
   const [careerUniverseId, setCareerUniverseId] = useState<string | null>(null)
   const [careerLevel, setCareerLevel] = useState<number | null>(null)
+  const [careerLoadFailed, setCareerLoadFailed] = useState(false)
+  const [careerRetry, setCareerRetry] = useState(0)
   const [careerLevelComplete, setCareerLevelComplete] = useState(false)
   const [levelTwoStatus, setLevelTwoStatus] = useState<string | null>(null)
 
@@ -55,6 +57,7 @@ export function UniversePage({ embedded = false, onBack, onCreateNew }: { embedd
     if (!username) return
     let live = true
     let running = false
+    setCareerLoadFailed(false)
     const typedUniverseId = universeId.trim()
     setLookup(typedUniverseId ? 'checking' : 'idle')
     const check = async () => {
@@ -83,6 +86,8 @@ export function UniversePage({ embedded = false, onBack, onCreateNew }: { embedd
         const [careerStateResult, careerLevelResult] = careerId
           ? await Promise.allSettled([get(ref(database, `universes/${careerId}/career_state`)), get(ref(database, `universes/${careerId}/career_level`))])
           : [null, null]
+        if (careerStateResult?.status === 'rejected') throw careerStateResult.reason
+        if (careerLevelResult?.status === 'rejected') throw careerLevelResult.reason
         const careerState = careerStateResult?.status === 'fulfilled' ? careerStateResult.value.val() : null
         setCareerUniverseId(careerId)
         const currentLevel = careerLevelResult?.status === 'fulfilled' ? Number(careerLevelResult.value.val()) || 0 : 0
@@ -96,13 +101,14 @@ export function UniversePage({ embedded = false, onBack, onCreateNew }: { embedd
         if (!live) return
         const highest = Math.max(0, currentLevel - (completed ? 0 : 1), ...savedLevels)
         setCareerLevel(highest)
+        setCareerLoadFailed(false)
         setCareerLevelComplete(true)
         setUniverses([...new Set([DEFAULT_ARCADE_UNIVERSE_ID, ...universeList(memberships).filter((id) => id !== careerId && !careerIds.includes(id))])])
         if (universeResult.status === 'rejected') throw universeResult.reason
         setLookup(typedUniverseId ? (universeResult.value?.exists() ? 'available' : 'missing') : 'idle')
       } catch (error) {
         console.error('[Firebase] Could not load universe hub data:', error)
-        if (live) setLookup('error')
+        if (live) { setLookup('error'); setCareerLoadFailed(true) }
       } finally {
         running = false
       }
@@ -111,7 +117,7 @@ export function UniversePage({ embedded = false, onBack, onCreateNew }: { embedd
     if (!typedUniverseId) return () => { live = false }
     const timer = window.setInterval(() => void check(), 800)
     return () => { live = false; window.clearInterval(timer) }
-  }, [universeId, username])
+  }, [universeId, username, careerRetry])
 
   async function enter(id: string) {
     playUiClick()
@@ -174,6 +180,10 @@ export function UniversePage({ embedded = false, onBack, onCreateNew }: { embedd
   const careerContent = <section className="intro-panel career-panel" aria-label="Career progress">
     <span className="intro-kicker">DARK FOREST · CAREER</span>
     <h1>CAREER</h1>
+    {careerLevel === null ? careerLoadFailed ? <><small role="alert">Could not load career progress.</small><button className="intro-mode" type="button" onClick={() => setCareerRetry(value => value + 1)}>RETRY</button></> : <div className="career-loading" role="status" aria-label="Loading career progress">
+      {[0, 1, 2].map(index => <div key={index} className="career-loading-row"><i /><i /></div>)}
+      <small>LOADING CAREER SIGNAL…</small>
+    </div> : <>
     {Array.from({ length: completedCareerLevel }, (_, index) => (
       <div key={index + 1} className="career-level complete"><span>LEVEL {index + 1}</span><strong>COMPLETE</strong>{index < 4 && <button className="career-replay" type="button" onClick={() => { playUiClick(); if (index === 0) goTo('/invite/level1?reset=1'); else void enterCareerLevel(index + 1) }}>REPLAY ›</button>}</div>
     ))}
@@ -181,6 +191,7 @@ export function UniversePage({ embedded = false, onBack, onCreateNew }: { embedd
     {nextCareerLevel >= 2 && nextCareerLevel <= 4 && <button className="intro-mode career-next glowing" type="button" onClick={() => void enterCareerLevel(nextCareerLevel)}>LEVEL {nextCareerLevel} · READY · JOIN</button>}
     {nextCareerLevel > 4 && <button className="intro-mode career-next" type="button" disabled>LEVEL {nextCareerLevel} · COMING SOON</button>}
     <small>{levelTwoStatus ?? (nextCareerLevel > 4 ? 'More career signals are being prepared.' : `Level ${nextCareerLevel} is your next career signal.`)}</small>
+    </>}
   </section>
   const content = <div className="universe-hub">{universeContent}{careerContent}</div>
   return embedded ? content : <main className="intro-page">{content}</main>

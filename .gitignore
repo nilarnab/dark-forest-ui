@@ -1,5 +1,7 @@
 # Dependencies and generated production output
 node_modules/
+.venv-pa/
+.piper-voices/
 dist/
 
 # Local environment configuration (keep .env.example committed)

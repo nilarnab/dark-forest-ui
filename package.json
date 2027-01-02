@@ -5,6 +5,7 @@
   "type": "module",
   "scripts": {
     "dev": "vite",
+    "dev:pa": ".venv-pa/bin/python -m piper_tts.http_server --host 127.0.0.1 --port 5107 --data-dir .piper-voices -m en_US-lessac-medium",
     "build": "tsc -b && vite build",
     "preview": "vite preview"
   },
